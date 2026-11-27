@@ -29,10 +29,11 @@ async function fixture(t) {
   const put = (name, value) => writeFile(path.join(host, name), JSON.stringify(value));
   return {
     root,
-    work: (id, owner) => writeFile(path.join(root, `docs/${id}.md`), `---\nontology_id: "${id}"\nontology_type: "work_item"\ntitle: "${id} 的标题"\nprogress: "实施中"\n${owner ? `owner_thread: "${link(owner)}"\n` : ''}---\n`),
+    work: (id, owner, progress = '实施中') => writeFile(path.join(root, `docs/${id}.md`), `---\nontology_id: "${id}"\nontology_type: "work_item"\ntitle: "${id} 的标题"\nprogress: "${progress}"\n${owner ? `owner_thread: "${link(owner)}"\n` : ''}---\n`),
     children: (owner, threads) => put(`children/${owner}.json`, { threads, nextCursor: null }),
     watches: ids => put('watches.json', { watches: ids.map(threadId => ({ threadId, state: 'watching' })) }),
     busy: ids => put('busy.json', ids),
+    fail: ids => put('fail.json', ids),
     sent: async () => (await readFile(path.join(host, 'sent.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line)),
   };
 }
@@ -75,24 +76,49 @@ test('an owner of several works gets one summary, only for actionable changes, a
   sent = await f.sent();
   assert.equal(sent.length, 2);
   assert.match(sent[1].message, /没人挂 watch 等着的：〔没人等〕codex:\/\/threads\/e2/);
-  // 情况没变，下一个十五分钟不重复发。
+  // 情况没变，下一个十五分钟不重复发；只改进度也不让同一件没人等的事重复叫醒。
+  await f.work('w-a', OWNER, '待验证');
   state = await tick(f.root, FAKE, state, at(50));
   assert.equal((await f.sent()).length, 2);
 });
 
-test('an opted-out owner gets nothing, and the next owner is subscribed again with the predecessor sessions', async t => {
+test('an opted-out owner gets nothing', async t => {
   const f = await fixture(t);
   await f.work('w1', OWNER);
   let state = await tick(f.root, FAKE, {}, at(0));
   await setSubscription(f.root, { id: 'w1', owner: link(OWNER) }, false);
-  await f.children(OWNER, [{ threadId: 'e1', title: '前任派的', status: 'running' }]);
+  await f.children(OWNER, [{ threadId: 'e1', title: '没人等', status: 'running' }]);
   state = await tick(f.root, FAKE, state, at(20));
   assert.deepEqual(await f.sent(), []);
+});
+
+test('a change of owner does not inherit the predecessor session list', async t => {
+  const f = await fixture(t);
+  await f.work('w1', OWNER);
+  let state = await tick(f.root, FAKE, {}, at(0));
+  await f.children(OWNER, [{ threadId: 'e1', title: '前任别的线', status: 'running' }]);
 
   await f.work('w1', NEXT);
-  state = await tick(f.root, FAKE, state, at(21));
+  state = await tick(f.root, FAKE, state, at(1));
   const sent = await f.sent();
   assert.deepEqual(sent.map(item => item.threadId), [NEXT]);
   assert.match(sent[0].message, /新订上的：`w1`/);
-  assert.match(sent[0].message, /〔前任派的〕codex:\/\/threads\/e1/);
+  assert.match(sent[0].message, /你派出的会话：0 个在跑/);
+  assert.doesNotMatch(sent[0].message, /前任别的线|codex:\/\/threads\/e1/);
+});
+
+test('a failed look does not consume the fact window, so a session stopped during it is still reported', async t => {
+  const f = await fixture(t);
+  await f.work('w1', OWNER);
+  let state = await tick(f.root, FAKE, {}, at(0));
+  await f.children(OWNER, [{ threadId: 's1', title: '失败窗口里停下', status: 'interrupted', updatedAt: at(14).toISOString() }]);
+  await f.fail(['list']);
+  state = await tick(f.root, FAKE, state, at(15));
+  assert.deepEqual(await f.sent(), []);
+
+  await f.fail([]);
+  state = await tick(f.root, FAKE, state, at(16));
+  const sent = await f.sent();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].message, /没做完就停了的：〔失败窗口里停下〕codex:\/\/threads\/s1（interrupted）/);
 });

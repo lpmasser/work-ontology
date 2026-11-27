@@ -16,17 +16,18 @@ export function subscriptions(index, optOut = {}) {
 }
 
 // 一个负责会话一份：它派出去的会话是按它数的，管着几件工作也只发一份（2026-11-23 面板化线管三件，同一件事收了三份）。
-// works 记每件工作现在归谁、前任是谁（前任派出去的会话仍算）、新订上的有没有告诉过；owners 记每个负责会话上次看的时间和内容。
+// 归属只认现任负责会话的真实父子关系。所有权历史不能证明前任的哪个子会话属于哪件工作，
+// 2026-11-27 曾因此把总协调派出的其他线主控算到接任主控名下；交接时的旧执行者由接任者按协作规则另挂 watch。
+// state 只保留当前订阅；重新订阅就是新订阅。
 export function plan(subscribed, state = {}, now = new Date()) {
-  const works = { ...(state.works ?? {}) };
+  const works = {};
   for (const work of subscribed) {
-    const entry = works[work.id];
-    if (!entry || entry.owner !== work.owner) {
-      const previous = entry ? [...new Set([...(entry.previous ?? []), entry.owner])].filter(owner => owner !== work.owner) : [];
-      works[work.id] = { owner: work.owner, previous, welcomed: false };
-    }
+    const entry = state.works?.[work.id];
+    works[work.id] = { owner: work.owner, welcomed: entry?.owner === work.owner && entry.welcomed === true };
   }
-  const owners = { ...(state.owners ?? {}) };
+  const currentOwners = new Set(subscribed.map(work => work.owner));
+  const owners = Object.fromEntries(Object.entries(state.owners ?? {})
+    .filter(([owner]) => currentOwners.has(owner)));
   const groups = new Map();
   for (const work of subscribed) {
     if (!groups.has(work.owner)) groups.set(work.owner, []);
@@ -37,8 +38,7 @@ export function plan(subscribed, state = {}, now = new Date()) {
     const fresh = list.filter(work => !works[work.id].welcomed);
     const last = owners[owner]?.checkedAt;
     if (fresh.length || !last || now.getTime() - Date.parse(last) >= SUMMARY_INTERVAL_MS) {
-      const previous = [...new Set(list.flatMap(work => works[work.id].previous))].filter(item => item !== owner);
-      due.push({ owner, works: list, fresh, previous, since: last ?? null });
+      due.push({ owner, works: list, fresh, since: last ?? null });
     }
   }
   return { works, owners, due };
@@ -58,10 +58,11 @@ export function digest(children, watchedIds, since) {
   };
 }
 
-// 只有要它处理的变化才算变化：进度变了、出现没人等的在跑会话、有会话没做完就停了。
+// 只有要它处理的变化才算变化：出现没人等的在跑会话、有会话没做完就停了。
+// 进度写在正文里供看，但不参与去重；否则同一件没处理的事会随每次进度编辑重复叫醒。
 // 在跑的个数涨落不算，否则会给只在待命的线发“0 个在跑”。
-export function fingerprint(works, facts) {
-  return JSON.stringify([works.map(work => [work.id, work.progress]).sort(), facts.unwatched.map(item => item.id).sort(), facts.stopped.map(item => item.id).sort()]);
+export function fingerprint(facts) {
+  return JSON.stringify([facts.unwatched.map(item => item.id).sort(), facts.stopped.map(item => item.id).sort()]);
 }
 
 export function worthSending(facts) {

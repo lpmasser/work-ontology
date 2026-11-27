@@ -26,9 +26,10 @@ test('one owner is one summary however many works it holds; new works are due at
   first.owners[A] = { checkedAt: now.toISOString() };
   assert.equal(plan(held, first, new Date(now.getTime() + 5 * 60_000)).due.length, 0);
   assert.deepEqual(plan(held, first, new Date(now.getTime() + SUMMARY_INTERVAL_MS)).due.map(group => group.fresh.length), [0]);
-  // 换给 B：B 马上订上，前任 A 派出去的会话一并算。
+  // 换给 B：B 马上订上；前任是谁不再进入汇总范围，避免把前任别的线一并算进来。
   const handed = plan([{ id: 'w1', owner: B }, { id: 'w2', owner: A }], first, new Date(now.getTime() + 60_000));
-  assert.deepEqual(handed.due.map(group => [group.owner, group.fresh.map(item => item.id), group.previous]), [[B, ['w1'], [A]]]);
+  assert.deepEqual(handed.due.map(group => [group.owner, group.fresh.map(item => item.id), group.previous]), [[B, ['w1'], undefined]]);
+  assert.deepEqual(handed.works.w1, { owner: B, welcomed: false });
 });
 
 test('only actionable facts count as a change: sessions nobody watches and rounds that stopped unfinished, not the running count', () => {
@@ -48,7 +49,7 @@ test('only actionable facts count as a change: sessions nobody watches and round
   const quiet = digest([{ threadId: 'r1', status: 'running' }], new Set(['r1']), since);
   assert.equal(worthSending(quiet), false);
   const held = [{ id: 'w1', title: '面板化线', progress: '实施中' }];
-  assert.equal(fingerprint(held, quiet), fingerprint(held, digest([], new Set(), since)), '在跑的个数涨落不算变化');
+  assert.equal(fingerprint(quiet), fingerprint(digest([], new Set(), since)), '在跑的个数涨落不算变化');
   const text = summaryText(A, [...held, { id: 'w2', title: '产品层四项', progress: '实施中' }], facts, { fresh: [held[0]] });
   assert.match(text, /你负责的：面板化线 `w1`（进度：实施中）；产品层四项 `w2`/);
   assert.match(text, /新订上的：`w1`/);

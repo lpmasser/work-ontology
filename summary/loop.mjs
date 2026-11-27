@@ -66,15 +66,14 @@ export async function tick(root, cli, state, now) {
     for (const group of due) {
       let facts;
       try {
-        const lists = await Promise.all([group.owner, ...group.previous].map(owner => listChildren(cli, threadId(owner))));
-        facts = digest(lists.flat(), watched, group.since);
+        facts = digest(await listChildren(cli, threadId(group.owner)), watched, group.since);
       } catch (error) {
+        // 没看成不推进成功查看时间：失败窗口里停下的会话，下一分钟还要看。
         console.log(`${iso()} ${group.owner} 这次没看成：${error.message}`);
-        owners[group.owner] = { ...owners[group.owner], checkedAt: now.toISOString() };
         continue;
       }
       if (facts.running) active = true;
-      const print = fingerprint(group.works, facts);
+      const print = fingerprint(facts);
       const changed = print !== owners[group.owner]?.fingerprint && worthSending(facts);
       if (!bootstrap && (group.fresh.length || changed)) {
         // 对方正忙：不插话，下一分钟再试。
