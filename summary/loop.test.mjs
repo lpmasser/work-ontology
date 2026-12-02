@@ -1,11 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { tick, setSubscription } from './loop.mjs';
 
 const FAKE = path.resolve(import.meta.dirname, 'fixtures/fake-codexhost.mjs');
+// 夹具有 shebang，但 Windows 不能直接执行 .mjs：一律交给 Node 启动。
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) => command === FAKE
+  ? spawn(process.execPath, [FAKE, ...args], options)
+  : spawn(command, args, options);
+syncBuiltinESMExports();
 const OWNER = '11111111-1111-1111-1111-111111111111';
 const NEXT = '22222222-2222-2222-2222-222222222222';
 const link = id => `codex://threads/${id}`;
