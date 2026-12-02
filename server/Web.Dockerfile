@@ -7,6 +7,7 @@ RUN npm ci --omit=dev --no-audit --no-fund
 COPY core/ ./core/
 COPY cli/ ./cli/
 COPY sync/ ./sync/
+COPY summary/ ./summary/
 COPY server/ ./server/
 USER node
 ENV NODE_ENV=production
