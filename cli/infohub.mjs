@@ -5,7 +5,7 @@ import { realpathSync } from 'node:fs';
 import { configureRuntime, readConfig } from '../core/runtime.mjs';
 import { loadVault } from '../core/vault.mjs';
 import { buildOverview } from '../core/overview.mjs';
-import { isUnfinishedWork, needsUserDecision } from '../core/engine.js';
+import { isUnfinishedWork, needsUserDecision, searchAround } from '../core/engine.js';
 import { findSummaryCli } from '../summary/codexhost.mjs';
 import { ensureSummary, runSummary, setSubscription } from '../summary/loop.mjs';
 import { resolveProject, filterObjects, queryFind, queryGet, queryAround } from '../core/query.mjs';
@@ -21,9 +21,9 @@ const USAGE = `用法: infohub <命令> [参数...]
   brief <项目>                                              获取项目开工说明（项目 ID 或 title）
   find [文本] [--type <类>] [--project <项目>] [--where <k=v>]... 查找对象
   overview                                                 工作台汇总（JSON，同一次文档库快照）
-  around <ID或路径>... [--relation <关系>] [--direction outgoing|incoming] 查询关联对象
+  around <ID或路径>... [--relation <关系>] [--direction outgoing|incoming] [--include-archived] 查询关联对象（默认不含 archive/ 下的需求和工作）
   get <ID或路径>                                             获取对象路径与全部属性
-  check [路径...]                                           校验对象与模型（有错误退出码 1）
+  check [路径...]                                           校验对象与模型（有错误退出码 1；含能力页时附自查提示）
   subscribe <工作 ID>                                       给这件工作现在的负责会话恢复订阅工作汇总
   unsubscribe <工作 ID>                                     退订工作汇总（工作暂停时用；换了负责会话会自动给新人订上）
   sync run|status|logs                               前台同步或查看状态（brief/check 按需启动；服务器由 Docker 托管）
@@ -193,20 +193,52 @@ async function handleSubscription(root, index, id, subscribed) {
   return 0;
 }
 
+const CAPABILITY_SELF_CHECK_REF = 'ontology/InfoHub文档约定.md#写能力页前的自查';
+
+function printCapabilityCheckHints(vault, targets) {
+  if (!targets.length) return;
+  const byPath = new Map([...vault.index.objects.values()].map(obj => [obj.path, obj]));
+  const capabilities = [...new Set(targets)]
+    .map(target => byPath.get(target))
+    .filter(obj => obj?.type === 'capability');
+  if (!capabilities.length) return;
+  const dependsOn = vault.model.relations.depends_on;
+  const hasDependsOn = Boolean(dependsOn && (dependsOn.sourceTypes.includes('capability') || dependsOn.targetTypes.includes('capability')));
+  for (const cap of capabilities) {
+    console.log('');
+    console.log(`能力页自查提示：${cap.title} — ${cap.path}`);
+    console.log(`  自查清单：${CAPABILITY_SELF_CHECK_REF}`);
+    const groups = hasDependsOn
+      ? searchAround(vault.index, vault.model, { ids: [cap.id], relation: 'depends_on', direction: 'both' }).groups.filter(g => g.total > 0)
+      : [];
+    if (!groups.length) {
+      console.log('  相邻能力页：无');
+      continue;
+    }
+    for (const group of groups) {
+      console.log(`  ${group.label}：`);
+      for (const obj of group.objects) {
+        console.log(`    ${obj.title} — ${obj.path}`);
+      }
+    }
+  }
+}
+
 async function handleCheck(vault, paths, root) {
   const targets = await checkPaths(root, paths, vault.model);
   const issues = [...(paths.length ? selectIssues(vault.index.issues, targets) : vault.index.issues), ...await annotationIssuesOutsideModel(root, targets, vault.model)];
 
   if (issues.length === 0) {
     console.log('无问题');
-    return 0;
+  } else {
+    for (const issue of issues) {
+      console.log(`${issue.path}：${issue.message}`);
+    }
+    console.log(`共 ${issues.length} 个问题`);
   }
 
-  for (const issue of issues) {
-    console.log(`${issue.path}：${issue.message}`);
-  }
-  console.log(`共 ${issues.length} 个问题`);
-  return 1;
+  printCapabilityCheckHints(vault, targets);
+  return issues.length === 0 ? 0 : 1;
 }
 
 export async function main(argv = process.argv.slice(2)) {

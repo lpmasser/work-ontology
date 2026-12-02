@@ -630,3 +630,84 @@ test('unsubscribe opts the current owner out of the work summary and subscribe r
   const none = await runCli(['--root', f.root, 'unsubscribe', 'work-a']);
   assert.notEqual(none.code, 0);
 });
+
+test('around excludes archived requirements and work items by default and lists them with --include-archived', async t => {
+  const root = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    path.join(root, 'docs', 'archive', 'req-archived.md'),
+    '---\nontology_id: "req-archived"\nontology_type: "requirement"\ntitle: "归档需求"\nproject_id: "project-1"\nstatus: "已满足"\ntargets:\n  - "cap-1"\n---\n',
+    'utf8'
+  );
+  await writeFile(
+    path.join(root, 'docs', 'archive', 'work-archived.md'),
+    '---\nontology_id: "work-archived"\nontology_type: "work_item"\ntitle: "归档工作"\nproject_id: "project-1"\nprogress: "已交付"\ntargets:\n  - "cap-1"\n---\n',
+    'utf8'
+  );
+
+  const defaultText = await runCli(['--root', root, 'around', 'cap-1']);
+  assert.equal(defaultText.code, 0);
+  assert.ok(defaultText.stdout.includes('work-1'));
+  assert.ok(!defaultText.stdout.includes('req-archived'));
+  assert.ok(!defaultText.stdout.includes('work-archived'));
+
+  const withArchivedText = await runCli(['--root', root, 'around', 'cap-1', '--include-archived']);
+  assert.equal(withArchivedText.code, 0);
+  assert.ok(withArchivedText.stdout.includes('req-archived'));
+  assert.ok(withArchivedText.stdout.includes('work-archived'));
+
+  const defaultJson = JSON.parse((await runCli(['--root', root, 'around', 'cap-1', '--json'])).stdout);
+  assert.equal(defaultJson.version, 1);
+  assert.deepEqual(defaultJson.groups.filter(g => g.relation === 'targets').map(g => [g.type, g.objects.map(o => o.id)]), [
+    ['requirement', []],
+    ['work_item', ['work-1']]
+  ]);
+
+  const withArchivedJson = JSON.parse((await runCli(['--root', root, 'around', 'cap-1', '--include-archived', '--json'])).stdout);
+  assert.equal(withArchivedJson.version, 1);
+  assert.deepEqual(withArchivedJson.groups.filter(g => g.relation === 'targets').map(g => [g.type, g.objects.map(o => o.id)]), [
+    ['requirement', ['req-archived']],
+    ['work_item', ['work-archived', 'work-1']]
+  ]);
+});
+
+test('check prints self-check hint and adjacent capabilities only for capability paths without changing exit code', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'infohub-cap-hint-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'ontology'), { recursive: true });
+  await mkdir(path.join(root, 'docs'), { recursive: true });
+  const schema = structuredClone(testModel);
+  schema.objectTypes.capability.properties.depends_on = { type: 'id-list', required: false };
+  schema.relations.depends_on = {
+    sourceTypes: ['capability'], sourceField: 'depends_on',
+    targetTypes: ['capability'], targetField: 'ontology_id',
+    cardinality: 'many-to-many',
+    outgoingLabel: '依赖的能力', incomingLabel: '被哪些能力依赖'
+  };
+  await writeFile(path.join(root, 'ontology', 'ontology.json'), JSON.stringify(schema, null, 2), 'utf8');
+  await writeFile(path.join(root, 'docs', 'proj.md'), '---\nontology_id: "proj-1"\nontology_type: "project"\ntitle: "项目"\n---\n', 'utf8');
+  await writeFile(path.join(root, 'docs', 'cap-a.md'), '---\nontology_id: "cap-a"\nontology_type: "capability"\ntitle: "底层能力"\nproject_id: "proj-1"\n---\n', 'utf8');
+  await writeFile(path.join(root, 'docs', 'cap-b.md'), '---\nontology_id: "cap-b"\nontology_type: "capability"\ntitle: "核心能力"\nproject_id: "proj-1"\ndepends_on:\n  - "cap-a"\n---\n', 'utf8');
+  await writeFile(path.join(root, 'docs', 'cap-c.md'), '---\nontology_id: "cap-c"\nontology_type: "capability"\ntitle: "上层能力"\nproject_id: "proj-1"\ndepends_on:\n  - "cap-b"\n---\n', 'utf8');
+  await writeFile(path.join(root, 'docs', 'work.md'), '---\nontology_id: "work-1"\nontology_type: "work_item"\ntitle: "普通工作"\nproject_id: "proj-1"\nprogress: "实施中"\n---\n', 'utf8');
+
+  const capClean = await runCli(['--root', root, 'check', path.join(root, 'docs', 'cap-b.md')]);
+  assert.equal(capClean.code, 0);
+  assert.ok(capClean.stdout.includes('无问题'));
+  assert.ok(capClean.stdout.includes('ontology/InfoHub文档约定.md#写能力页前的自查'));
+  assert.ok(capClean.stdout.includes('底层能力 — docs/cap-a.md'));
+  assert.ok(capClean.stdout.includes('上层能力 — docs/cap-c.md'));
+
+  const nonCap = await runCli(['--root', root, 'check', path.join(root, 'docs', 'work.md')]);
+  assert.equal(nonCap.code, 0);
+  assert.ok(nonCap.stdout.includes('无问题'));
+  assert.ok(!nonCap.stdout.includes('写能力页前的自查'));
+
+  await writeFile(path.join(root, 'docs', 'cap-b.md'), '---\nontology_id: "cap-b"\nontology_type: "capability"\ntitle: "核心能力"\nproject_id: "proj-1"\ndepends_on:\n  - "cap-a"\n---\n<!-- 批注 2026-02-30 agent：坏日期 -->\n', 'utf8');
+  const capBroken = await runCli(['--root', root, 'check', path.join(root, 'docs', 'cap-b.md')]);
+  assert.equal(capBroken.code, 1);
+  assert.ok(capBroken.stdout.includes('共 1 个问题'));
+  assert.ok(capBroken.stdout.includes('ontology/InfoHub文档约定.md#写能力页前的自查'));
+  assert.ok(capBroken.stdout.includes('底层能力 — docs/cap-a.md'));
+  assert.ok(capBroken.stdout.includes('上层能力 — docs/cap-c.md'));
+});

@@ -210,7 +210,7 @@ for (const arg of ['--type', 'work_item', '--where-not', 'progress=已取消', '
 const result = await fetch(`/api/find?${params}`).then(r => r.json());
 ```
 
-find 支持文本、`--type`、`--project`（项目 ID 或标题）、重复 `--where field=value`、`--where-not field=value`、`--has field`，条件取交集，至少一个条件。`--json` 可省略。get 的 target 支持对象 ID 或库内 Markdown 路径。around 接受一个以上 ID/路径、可选 `--relation <模型关系名>` 和 `--direction outgoing|incoming`，默认双向。
+find 支持文本、`--type`、`--project`（项目 ID 或标题）、重复 `--where field=value`、`--where-not field=value`、`--has field`，条件取交集，至少一个条件。`--json` 可省略。get 的 target 支持对象 ID 或库内 Markdown 路径。around 接受一个以上 ID/路径、可选 `--relation <模型关系名>`、`--direction outgoing|incoming`（默认双向）和 `--include-archived`；默认不列路径含 `archive/` 的 `requirement` 和 `work_item`，传 `--include-archived` 时列出。
 
 共同数据形状：
 

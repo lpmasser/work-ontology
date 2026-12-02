@@ -127,14 +127,19 @@ function buildIndex(notes, model) {
   return { objects, edges, issues };
 }
 
+const isArchivedPath = filePath => filePath.split('/').includes('archive');
+const isArchivedWorkOrRequirement = object =>
+  (object.type === 'requirement' || object.type === 'work_item') && isArchivedPath(object.path);
+
 function searchAround(index, model, options = {}) {
-  const unknown = Object.keys(options).filter(key => !['ids', 'relation', 'direction'].includes(key));
+  const unknown = Object.keys(options).filter(key => !['ids', 'relation', 'direction', 'includeArchived'].includes(key));
   if (unknown.length) throw new Error(`未知查询参数：${unknown.join('、')}`);
-  const { ids, relation, direction = 'both' } = options;
+  const { ids, relation, direction = 'both', includeArchived = false } = options;
   if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string')) {
     throw new Error('ids 必须是至少含一个对象主键的列表');
   }
   if (!['in', 'out', 'both'].includes(direction)) throw new Error('direction 只能是 in、out 或 both');
+  if (typeof includeArchived !== 'boolean') throw new Error('includeArchived 必须是布尔值');
   if (relation !== undefined && !Object.hasOwn(model.relations, relation)) {
     throw new Error(`未知关系：${relation}`);
   }
@@ -156,7 +161,9 @@ function searchAround(index, model, options = {}) {
       const resultIds = new Set(index.edges
         .filter(edge => edge.relation === name && selected.has(outgoing ? edge.source : edge.target))
         .map(edge => outgoing ? edge.target : edge.source));
-      const results = [...resultIds].map(id => objectInfo(index.objects.get(id)));
+      const results = [...resultIds]
+        .map(id => objectInfo(index.objects.get(id)))
+        .filter(object => includeArchived || !isArchivedWorkOrRequirement(object));
       for (const type of resultTypes) {
         const objects = results.filter(object => object.type === type)
           .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
@@ -186,5 +193,5 @@ export function needsUserDecision(object) {
   return object.type === 'requirement'
     && status === '待澄清'
     && (destination == null || destination === '' || destination === '进产品')
-    && !object.path.split('/').includes('archive');
+    && !isArchivedPath(object.path);
 }

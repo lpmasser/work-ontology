@@ -60,10 +60,11 @@ export function queryGet(vault, target, { webUrl } = {}) {
 
 export function queryAround(vault, args, { webUrl } = {}) {
   const targets = [];
-  let relation, direction = 'both';
+  let relation, direction = 'both', includeArchived = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--json') continue;
+    if (arg === '--include-archived') { includeArchived = true; continue; }
     if (arg === '--relation' || arg === '--direction') {
       if (i + 1 >= args.length) throw new Error(`${arg} 缺少参数`);
       const val = args[++i];
@@ -81,7 +82,7 @@ export function queryAround(vault, args, { webUrl } = {}) {
     if (!id) throw new Error(`找不到起点对象: ${target}`);
     return id;
   });
-  const result = searchAround(vault.index, vault.model, { ids, relation, direction });
+  const result = searchAround(vault.index, vault.model, { ids, relation, direction, includeArchived });
   return { version: 1, ...result, from: result.from.map(object => withObjectUrl(object, webUrl)),
     groups: result.groups.map(group => ({ ...group, objects: group.objects.map(object => withObjectUrl(object, webUrl)) })) };
 }

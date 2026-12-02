@@ -325,3 +325,29 @@ test('owner_thread accepts only a complete thread link on work items', () => {
   assert.equal(wrongType.issues[0].path, 'cap.md');
   assert.match(wrongType.issues[0].message, /owner_thread 只能用于 work_item/);
 });
+
+test('searchAround excludes archived requirements and work items by default and lists them when requested', () => {
+  const schema = structuredClone(model);
+  schema.objectTypes.requirement = { label: '需求', properties: { targets: { type: 'id-list', required: false } } };
+  schema.relations.targets.sourceTypes = ['requirement', 'work_item'];
+  const index = buildIndex([
+    note('cap', 'capability'),
+    note('req-live', 'requirement', { targets: ['cap'] }, '需求/req-live.md'),
+    note('req-old', 'requirement', { targets: ['cap'] }, '需求/archive/req-old.md'),
+    note('work-live', 'work_item', { targets: ['cap'] }, '工作/work-live.md'),
+    note('work-old', 'work_item', { targets: ['cap'] }, '工作/archive/work-old.md'),
+    note('lesson-old', 'knowledge', { applies_to: ['cap'] }, '记录/archive/lesson-old.md')
+  ], schema);
+
+  const ids = result => result.groups.map(g => [g.type, g.objects.map(o => o.id)]);
+  assert.deepEqual(ids(searchAround(index, schema, { ids: ['cap'] })), [
+    ['requirement', ['req-live']],
+    ['work_item', ['work-live']],
+    ['knowledge', ['lesson-old']]
+  ]);
+  assert.deepEqual(ids(searchAround(index, schema, { ids: ['cap'], includeArchived: true })), [
+    ['requirement', ['req-live', 'req-old']],
+    ['work_item', ['work-live', 'work-old']],
+    ['knowledge', ['lesson-old']]
+  ]);
+});
