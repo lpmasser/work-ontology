@@ -203,6 +203,26 @@ test('pre-receive 钩子测试', async (t) => {
   assert.equal(pushTxt.status, 0);
   assert.equal(requestCount, countBeforeTxt + 1);
 
+  await t.test('改动清单超过 128 KiB 时 main 仍通过推送校验', async () => {
+    const bulk = path.join(workRepo, 'bulk');
+    await mkdir(bulk);
+    for (let i = 0; i < 1600; i++) {
+      await writeFile(path.join(bulk, `${i}-${'x'.repeat(96)}.txt`), '');
+    }
+    await writeFile(path.join(workRepo, 'docs', 'bulk.md'),
+      '---\nontology_id: project-bulk\nontology_type: project\ntitle: Bulk\n---\n');
+    assert.equal((await runGit(['add', 'bulk', 'docs/bulk.md'], workRepo)).status, 0);
+    assert.equal((await runGit(['commit', '-m', 'valid bulk push'], workRepo)).status, 0);
+    const names = await runGit(['diff', '--name-only', 'HEAD^', 'HEAD'], workRepo);
+    assert.equal(names.status, 0);
+    assert.ok(Buffer.byteLength(names.stdout) > 128 * 1024);
+
+    const countBeforeBulk = requestCount;
+    const pushed = await runGit(['push', 'origin', 'main'], workRepo);
+    assert.equal(pushed.status, 0, pushed.stderr);
+    assert.equal(requestCount, countBeforeBulk + 1);
+  });
+
   // 隐藏目录里的批注文件也经真实 pre-receive -> validator 链路校验，坏的被拒且 main 不前进。
   const headBeforeAnnotation = await runGit(['rev-parse', 'main'], bareRepo);
   const annotation = path.join(workRepo, '.infohub', '批注', '2026-12-02-00000001.md');
