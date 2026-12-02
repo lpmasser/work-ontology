@@ -7,8 +7,8 @@ export function resolveObjectId(index, target) {
   return index.objects.has(target) ? target : null;
 }
 
-export function resolveProject(index, target) {
-  const projects = [...index.objects.values()].filter(o => o.type === 'project');
+export function resolveProject(vaults, target) {
+  const projects = vaults.flatMap(({ vault }) => [...vault.index.objects.values()].filter(o => o.type === 'project'));
   const found = projects.find(p => p.id === target || p.title === target);
   if (found) return found;
   throw new Error(`找不到项目 "${target}"。可用项目:\n${projects.map(p => `  ${p.id}  ${p.title}`).join('\n') || '  (无项目)'}`);
@@ -27,6 +27,10 @@ export function filterObjects(vault, { type, projectId, whereClauses = [], exclu
 }
 
 export function queryFind(vault, args, { webUrl } = {}) {
+  return queryFindVaults([{ vault, webUrl }], args);
+}
+
+export function queryFindVaults(vaults, args) {
   const options = { whereClauses: [], excludedClauses: [], requiredFields: [] }, words = [];
   let json = false;
   for (let i = 0; i < args.length; i++) {
@@ -36,7 +40,7 @@ export function queryFind(vault, args, { webUrl } = {}) {
       if (i + 1 >= args.length) throw new Error(`${arg} 缺少参数`);
       const val = args[++i];
       if (arg === '--type') options.type = val;
-      if (arg === '--project') options.projectId = resolveProject(vault.index, val).id;
+      if (arg === '--project') options.projectId = resolveProject(vaults, val).id;
       if (arg === '--has') options.requiredFields.push(val);
       if (arg === '--where' || arg === '--where-not') {
         const eq = val.indexOf('=');
@@ -48,7 +52,8 @@ export function queryFind(vault, args, { webUrl } = {}) {
   }
   options.text = words.join(' ');
   if (!options.type && !options.projectId && !options.whereClauses.length && !options.excludedClauses.length && !options.requiredFields.length && !options.text) throw new Error('find 命令必须至少提供一个条件（文本、--type、--project、--where）');
-  return { json, snapshot: { version: 1, objects: filterObjects(vault, options).map(object => withObjectUrl(object, webUrl)), issues: vault.index.issues } };
+  const objects = vaults.flatMap(({ vault, webUrl }) => filterObjects(vault, options).map(object => withObjectUrl(object, webUrl)));
+  return { json, snapshot: { version: 1, objects, issues: vaults.flatMap(({ vault }) => vault.index.issues) } };
 }
 
 export function queryGet(vault, target, { webUrl } = {}) {
@@ -59,6 +64,10 @@ export function queryGet(vault, target, { webUrl } = {}) {
 }
 
 export function queryAround(vault, args, { webUrl } = {}) {
+  return queryAroundVaults([{ vault, webUrl }], args);
+}
+
+export function queryAroundVaults(vaults, args) {
   const targets = [];
   let relation, direction = 'both', includeArchived = false;
   for (let i = 0; i < args.length; i++) {
@@ -77,12 +86,25 @@ export function queryAround(vault, args, { webUrl } = {}) {
     else targets.push(arg);
   }
   if (!targets.length) throw new Error('around 命令缺少起点 ID 或路径');
-  const ids = targets.map(target => {
-    const id = resolveObjectId(vault.index, target);
-    if (!id) throw new Error(`找不到起点对象: ${target}`);
-    return id;
-  });
-  const result = searchAround(vault.index, vault.model, { ids, relation, direction, includeArchived });
-  return { version: 1, ...result, from: result.from.map(object => withObjectUrl(object, webUrl)),
-    groups: result.groups.map(group => ({ ...group, objects: group.objects.map(object => withObjectUrl(object, webUrl)) })) };
+  const idsByVault = new Map();
+  for (const target of targets) {
+    const entry = objectVault(vaults, target);
+    if (!entry) throw new Error(`找不到起点对象: ${target}`);
+    if (!idsByVault.has(entry)) idsByVault.set(entry, []);
+    idsByVault.get(entry).push(resolveObjectId(entry.vault.index, target));
+  }
+  const from = [], groups = [], issues = [];
+  for (const [{ vault, webUrl }, ids] of idsByVault) {
+    const result = searchAround(vault.index, vault.model, { ids, relation, direction, includeArchived });
+    from.push(...result.from.map(object => withObjectUrl(object, webUrl)));
+    groups.push(...result.groups.map(group => ({ ...group, objects: group.objects.map(object => withObjectUrl(object, webUrl)) })));
+    issues.push(...result.issues);
+  }
+  return { version: 1, from, groups, issues };
+}
+
+export function objectVault(vaults, target) {
+  const matches = vaults.filter(({ vault }) => resolveObjectId(vault.index, target));
+  if (matches.length > 1) throw new Error(`多个库有同一个对象或路径，请用 --root 指定库: ${target}`);
+  return matches[0];
 }

@@ -8,5 +8,6 @@ RUN npm ci --omit=dev --no-audit --no-fund
 COPY core/ ./core/
 COPY cli/ ./cli/
 COPY sync/ ./sync/
+COPY summary/ ./summary/
 RUN npm link --omit=dev --no-audit --no-fund
 CMD ["infohub", "sync", "run"]

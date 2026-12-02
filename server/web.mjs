@@ -123,11 +123,9 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       if (['/api/overview', '/api/sync/status', '/api/find', '/api/get', '/api/around'].includes(route) && req.method === 'GET') {
         onlyWorkspace(source);
         if (route === '/api/sync/status') { send(res, 200, await status(files.root)); return; }
-        const model = JSON.parse((await files.read({ source: 'workspace' }, 'ontology/ontology.json')).toString('utf8'));
-        if (!Array.isArray(model.folders)) throw new HttpError(400, 'INVALID_MODEL', '模型 folders 无效');
-        for (const folder of model.folders) await safePath(files.root, folder);
-        const vault = await loadVault(files.root);
+        await safePath(files.root, 'ontology/ontology.json');
         try {
+          const vault = await loadVault(files.root);
           const output = route === '/api/overview' ? buildOverview(vault.index, new Date(), { webUsers: [...names], webUrl: origin }) : route === '/api/find' ? queryFind(vault, url.searchParams.getAll('arg'), { webUrl: origin }).snapshot
             : route === '/api/get' ? queryGet(vault, url.searchParams.get('target'), { webUrl: origin }) : queryAround(vault, url.searchParams.getAll('arg'), { webUrl: origin });
           send(res, 200, output); return;

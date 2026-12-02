@@ -2,18 +2,23 @@
 import path from 'node:path';
 import process from 'node:process';
 import { realpathSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { configureRuntime, readConfig } from '../core/runtime.mjs';
 import { loadVault } from '../core/vault.mjs';
 import { buildOverview } from '../core/overview.mjs';
 import { isUnfinishedWork, needsUserDecision, searchAround } from '../core/engine.js';
 import { findSummaryCli } from '../summary/codexhost.mjs';
 import { ensureSummary, runSummary, setSubscription } from '../summary/loop.mjs';
-import { resolveProject, filterObjects, queryFind, queryGet, queryAround } from '../core/query.mjs';
+import { resolveProject, filterObjects, objectVault, queryFindVaults, queryGet, queryAroundVaults } from '../core/query.mjs';
 import { checkPaths, selectIssues, annotationIssuesOutsideModel } from '../core/validation.mjs';
 import { annotationSummary } from '../core/annotations.mjs';
 import { withObjectUrl, objectLocation, webUsers, normalizeWebUrl } from '../core/links.mjs';
 import { command as syncCommand, concerns } from '../sync/command.mjs';
 import { ensureOnDemand } from '../sync/on-demand.mjs';
+import { git, REMOTE_PREFIX } from '../sync/git.mjs';
+import { modelCopy, checkModelCopy, publishModelCopy } from '../sync/model-copy.mjs';
+import { writeResident, TEAM_SOURCE } from '../core/resident.mjs';
 
 const USAGE = `用法: infohub <命令> [参数...]
 
@@ -27,6 +32,7 @@ const USAGE = `用法: infohub <命令> [参数...]
   subscribe <工作 ID>                                       给这件工作现在的负责会话恢复订阅工作汇总
   unsubscribe <工作 ID>                                     退订工作汇总（工作暂停时用；换了负责会话会自动给新人订上）
   sync run|status|logs                               前台同步或查看状态（brief/check 按需启动；服务器由 Docker 托管）
+  model publish                                            发布共享模型副本并一起提交暂存的个人库改动
   help                                                     显示帮助信息
 
 选项:
@@ -51,12 +57,7 @@ function parseCliArgs(argv) {
   return { root, args: filtered };
 }
 
-async function handleBrief(vault, target, root, config) {
-  if (!target) {
-    throw new Error('brief 命令缺少 <项目> 参数');
-  }
-
-  const project = resolveProject(vault.index, target);
+async function handleBrief({ vault, root, webUrl }, project) {
   const projectId = project.id;
 
   // 属于该项目的对象集合
@@ -67,7 +68,7 @@ async function handleBrief(vault, target, root, config) {
     }
   }
 
-  const location = object => objectLocation(withObjectUrl(object, config?.webUrl));
+  const location = object => objectLocation(withObjectUrl(object, webUrl));
   const output = [];
   output.push(`项目入口: ${location(project)}`);
 
@@ -135,8 +136,8 @@ async function handleBrief(vault, target, root, config) {
   console.log(output.join('\n'));
 }
 
-function handleFind(vault, findArgs, config) {
-  const { json, snapshot } = queryFind(vault, findArgs, config);
+function handleFind(vaults, findArgs) {
+  const { json, snapshot } = queryFindVaults(vaults, findArgs);
   if (json) {
     console.log(JSON.stringify(snapshot));
     return;
@@ -151,8 +152,8 @@ function handleOverview(vault, config) {
   console.log(JSON.stringify(buildOverview(vault.index, new Date(), { webUsers: webUsers(config), webUrl: config?.webUrl })));
 }
 
-async function handleAround(vault, aroundArgs, config) {
-  const res = queryAround(vault, aroundArgs, config);
+function handleAround(vaults, aroundArgs) {
+  const res = queryAroundVaults(vaults, aroundArgs);
   if (aroundArgs.includes('--json')) { console.log(JSON.stringify(res)); return; }
 
   const matchedGroups = res.groups.filter(g => g.total > 0);
@@ -195,7 +196,7 @@ async function handleSubscription(root, index, id, subscribed) {
 
 const CAPABILITY_SELF_CHECK_REF = 'ontology/InfoHub文档约定.md#写能力页前的自查';
 
-function printCapabilityCheckHints(vault, targets) {
+function printCapabilityCheckHints(vault, targets, team) {
   if (!targets.length) return;
   const byPath = new Map([...vault.index.objects.values()].map(obj => [obj.path, obj]));
   const capabilities = [...new Set(targets)]
@@ -207,7 +208,7 @@ function printCapabilityCheckHints(vault, targets) {
   for (const cap of capabilities) {
     console.log('');
     console.log(`能力页自查提示：${cap.title} — ${cap.path}`);
-    console.log(`  自查清单：${CAPABILITY_SELF_CHECK_REF}`);
+    console.log(`  自查清单：${team ? 'ontology/本体总纲.md#写能力页前的自查' : CAPABILITY_SELF_CHECK_REF}`);
     const groups = hasDependsOn
       ? searchAround(vault.index, vault.model, { ids: [cap.id], relation: 'depends_on', direction: 'both' }).groups.filter(g => g.total > 0)
       : [];
@@ -224,7 +225,7 @@ function printCapabilityCheckHints(vault, targets) {
   }
 }
 
-async function handleCheck(vault, paths, root) {
+async function handleCheck({ vault, root }, paths, team) {
   const targets = await checkPaths(root, paths, vault.model);
   const issues = [...(paths.length ? selectIssues(vault.index.issues, targets) : vault.index.issues), ...await annotationIssuesOutsideModel(root, targets, vault.model)];
 
@@ -237,13 +238,60 @@ async function handleCheck(vault, paths, root) {
     console.log(`共 ${issues.length} 个问题`);
   }
 
-  printCapabilityCheckHints(vault, targets);
+  printCapabilityCheckHints(vault, targets, team);
   return issues.length === 0 ? 0 : 1;
+}
+
+function contains(root, absolute) {
+  const relative = path.relative(root, absolute);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+async function startSync(root, refresh) {
+  const { reason } = await ensureOnDemand(root, { refresh });
+  if (reason) console.error(`InfoHub 同步：${reason}`);
+}
+
+async function configuredVaults(config, cliRoot) {
+  const entries = [
+    { root: config.root, shared: Boolean(config.team), webUrl: normalizeWebUrl(config.webUrl), webUser: config.webUser },
+    { root: config.personalRoot, personal: true, webUrl: normalizeWebUrl(config.personalWebUrl), webUser: config.personalWebUser },
+  ].filter(entry => entry.root);
+  if (!cliRoot) return Promise.all(entries.map(async entry => ({ ...entry, root: await realpath(entry.root) })));
+  const root = await realpath(cliRoot);
+  const entry = entries.find(entry => [root, path.resolve(cliRoot)].includes(path.resolve(entry.root)));
+  return [{ ...entry, root, webUrl: entry ? entry.webUrl : entries.length < 2 ? normalizeWebUrl(config.webUrl) : undefined }];
+}
+
+async function checkVaults(entries, paths, config, summaryCli) {
+  const targets = new Map();
+  if (!paths.length) for (const entry of entries) targets.set(entry, []);
+  for (const input of paths) {
+    const absolute = await realpath(input);
+    const entry = entries.find(({ root }) => contains(root, absolute));
+    if (!entry) throw new Error(`路径不在库内: ${input}`);
+    if (!targets.has(entry)) targets.set(entry, []);
+    targets.get(entry).push(absolute);
+  }
+
+  const personal = [...targets.keys()].find(entry => entry.personal);
+  if (personal) {
+    const shared = await realpath(config.root);
+    await startSync(shared, true);
+    await checkModelCopy(personal.root, await modelCopy(shared));
+  }
+  let exit = 0;
+  for (const [entry, files] of targets) {
+    if (!entry.shared || !personal) await startSync(entry.root, false);
+    if (!config.team || entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
+    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files, entry.shared));
+  }
+  return exit;
 }
 
 export async function main(argv = process.argv.slice(2)) {
   const { root: cliRoot, args } = parseCliArgs(argv);
-  const command = args[0];
+  const [command, ...params] = args;
 
   if (!command || command === 'help') {
     console.log(USAGE);
@@ -251,43 +299,78 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   const config = await readConfig() || {};
-  if (config.webUrl) config.webUrl = normalizeWebUrl(config.webUrl);
-  if (!cliRoot && !config?.root) throw new Error('未指定 InfoHub 根目录；请使用 --root <dir> 或运行 scripts/install.mjs。');
-  const root = path.resolve(cliRoot || config.root);
-  // 必须比收窄 PATH 早：汇总子进程以后要用这个绝对入口调用本机 codexhost。
-  const summaryCli = findSummaryCli();
+  if (!cliRoot && !config.root) throw new Error('未指定 InfoHub 根目录；请使用 --root <dir> 或运行 scripts/install.mjs。');
+  const summaryCli = !config.team || config.personalRoot ? findSummaryCli() : null;
   await configureRuntime(config);
-  if (command === 'sync') { await syncCommand(root, args.slice(1)); return 0; }
-  if (command === 'brief' || command === 'check') {
-    const { reason } = await ensureOnDemand(root, { refresh: command === 'brief' });
-    if (reason) console.error(`InfoHub 同步：${reason}`);
-    await ensureSummary(root, { cli: summaryCli });
-  }
-  if (command === 'summary' && args[1] === 'run') { await runSummary(root); return 0; }
-  const vault = await loadVault(root);
+  const entries = await configuredVaults(config, cliRoot);
+  const primary = entries[0];
+  const local = entries.find(({ root }) => contains(root, process.cwd())) || primary;
 
+  if (command === 'sync') { await syncCommand(local.root, params); return 0; }
+  if (command === 'check') return await checkVaults(entries, params, config, summaryCli);
+  if (command === 'model') {
+    if (!config.modelPublisher || cliRoot || params.length !== 1 || params[0] !== 'publish') {
+      throw new Error('只有配置为发布端的双库安装可运行 infohub model publish');
+    }
+    await startSync(primary.root, true);
+    await publishModelCopy(config.personalRoot, await modelCopy(primary.root), { includeStaged: true });
+    await startSync(config.personalRoot, false);
+    return 0;
+  }
+
+  if (command === 'summary' && params[0] === 'run') {
+    if (config.team && !local.personal) throw new Error('共享库不启用工作汇总');
+    await runSummary(local.root);
+    return 0;
+  }
+  if (command === 'brief') {
+    if (!params[0]) throw new Error('brief 命令缺少 <项目> 参数');
+    if (primary.shared) {
+      const shared = primary.root;
+      const personal = entries.find(entry => entry.personal)?.root;
+      await startSync(shared, true);
+      if (personal) await startSync(personal, true);
+      const teamSource = (await git(shared, ['show', `${REMOTE_PREFIX}main:${TEAM_SOURCE}`])).stdout;
+      await writeResident(shared, homedir(), { teamSource, personalRoot: config.personalRoot });
+      if (personal && config.modelPublisher) await publishModelCopy(personal, await modelCopy(shared));
+    } else if (entries.length === 1) {
+      await startSync(primary.root, true);
+    }
+  }
+
+  const vaults = await Promise.all(entries.map(async entry => ({ ...entry, vault: await loadVault(entry.root) })));
   switch (command) {
-    case 'brief':
-      await handleBrief(vault, args[1], root, config);
+    case 'brief': {
+      const project = resolveProject(vaults, params[0]);
+      const entry = vaults.find(({ vault }) => vault.index.objects.get(project.id) === project);
+      if (!config.team || entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
+      await handleBrief(entry, project);
       return 0;
+    }
     case 'find':
-      await handleFind(vault, args.slice(1), config);
+      handleFind(vaults, params);
       return 0;
     case 'overview':
-      if (args.length !== 1) throw new Error('overview 命令不接受参数');
-      handleOverview(vault, config);
+      if (params.length) throw new Error('overview 命令不接受参数');
+      handleOverview(vaults.find(entry => entry.root === local.root).vault, local);
       return 0;
     case 'around':
-      await handleAround(vault, args.slice(1), config);
+      handleAround(vaults, params);
       return 0;
-    case 'get':
-      await handleGet(vault, args.slice(1).find(arg => arg !== '--json'), args.includes('--json'), config);
+    case 'get': {
+      const target = params.find(arg => arg !== '--json');
+      if (!target) throw new Error('get 命令缺少 ID 或路径参数');
+      const entry = objectVault(vaults, target);
+      if (!entry) throw new Error(`找不到对象: ${target}`);
+      await handleGet(entry.vault, target, params.includes('--json'), entry);
       return 0;
-    case 'check':
-      return await handleCheck(vault, args.slice(1), root);
+    }
     case 'subscribe':
-    case 'unsubscribe':
-      return await handleSubscription(root, vault.index, args[1], command === 'subscribe');
+    case 'unsubscribe': {
+      const entry = config.team ? vaults.find(entry => entry.personal) : vaults[0];
+      if (!entry) throw new Error('共享库不启用工作汇总');
+      return await handleSubscription(entry.root, entry.vault.index, params[0], command === 'subscribe');
+    }
     default:
       console.error(`未知命令: ${command}\n\n${USAGE}`);
       return 1;

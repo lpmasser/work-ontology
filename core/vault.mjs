@@ -1,4 +1,4 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectMarkdown } from './annotations.mjs';
 import { validateModel, buildIndex } from './engine.js';
@@ -18,11 +18,12 @@ async function collectMarkdownFiles(dir) {
   return files;
 }
 
-export async function loadVault(root) {
-  const modelPath = path.join(root, 'ontology', 'ontology.json');
-  let modelText;
+export const MODEL_PATH = 'ontology/ontology.json';
+
+export async function loadVault(root, { modelText } = {}) {
+  const modelPath = path.join(root, MODEL_PATH);
   try {
-    modelText = await readFile(modelPath, 'utf8');
+    modelText ??= await readFile(modelPath, 'utf8');
   } catch (err) {
     throw new Error(`模型文件缺失: ${modelPath} (${err.message})`);
   }
@@ -42,8 +43,18 @@ export async function loadVault(root) {
 
   const allFiles = [];
   for (const folder of model.folders) {
-    const folderFiles = await collectMarkdownFiles(path.join(root, folder));
-    allFiles.push(...folderFiles);
+    let dir = root;
+    for (const part of folder.split('/')) {
+      if (!part || part.startsWith('.') || part.includes('\\')) {
+        throw new Error(`模型目录必须是库内相对路径: ${folder}`);
+      }
+      dir = path.join(dir, part);
+      const entry = await lstat(dir).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!entry?.isDirectory()) { dir = null; break; }
+    }
+    if (dir) allFiles.push(...await collectMarkdownFiles(dir));
   }
 
   const notes = [], annotations = [], documentIssues = [];

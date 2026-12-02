@@ -57,6 +57,7 @@ export async function config(ctx, overrides = {}) {
     settings.workspaceLock = workspaceLock;
   }
   await value(ctx, ['remote', 'get-url', 'origin']);
+  settings.shared = await value(ctx, ['config', '--type=bool', '--default=false', '--get', 'infohub.shared']) === 'true';
   return settings;
 }
 async function fingerprint(ctx) {
@@ -142,10 +143,15 @@ export class Client {
     try {
       await this.network('fetch', ['fetch', '--no-write-fetch-head', '--no-tags', '--prune', 'origin', `+refs/heads/*:${REMOTE_PREFIX}*`]);
       state.lastFetch = iso(); fetched = true;
-      const report = await git(ctx, ['show', `${REMOTE_PREFIX}infohub-status:status.json`], { allowFailure: true });
-      state.server = report.code === 0 ? JSON.parse(report.stdout) : null;
-      if (!state.server) pending.server = '服务器草稿状态尚未发布';
-      else if (Date.now() - Date.parse(state.server.checkedAt) > 120000) pending.server = '服务器草稿状态超过 2 分钟未更新';
+      if (settings.shared) {
+        state.server = null;
+        pending.server = '全库冲突汇总未启用';
+      } else {
+        const report = await git(ctx, ['show', `${REMOTE_PREFIX}infohub-status:status.json`], { allowFailure: true });
+        state.server = report.code === 0 ? JSON.parse(report.stdout) : null;
+        if (!state.server) pending.server = '服务器草稿状态尚未发布';
+        else if (Date.now() - Date.parse(state.server.checkedAt) > 120000) pending.server = '服务器草稿状态超过 2 分钟未更新';
+      }
     } catch (e) { fail('fetch', e); }
     let fp = await fingerprint(ctx);
     const remote = `${REMOTE_PREFIX}main`;
