@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { lstat, readlink, readdir, mkdir, symlink, readFile, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { npm } from './npm.mjs';
 
 const SKILL_TARGETS = [
   ['.codex', '.codex/skills'], ['.claude', '.claude/skills'],
@@ -46,7 +47,9 @@ async function linkSkill(source, target) {
   console.log(`已创建链接: ${target} -> ${source}`);
 }
 
-export async function installSkills(toolRoot, userHome, personalRoot) {
+export async function installSkills(toolRoot, userHome, personalRoot, { installDependencies = false } = {}) {
+  const targets = SKILL_TARGETS.filter(([harness]) => existsSync(path.join(userHome, harness)));
+  if (!targets.length) return;
   const skills = [['infohub', path.join(toolRoot, 'skill')]];
   if (personalRoot) {
     const directory = path.join(personalRoot, 'skills');
@@ -58,8 +61,10 @@ export async function installSkills(toolRoot, userHome, personalRoot) {
       }
     }
   }
-  for (const [harness, directory] of SKILL_TARGETS) {
-    if (!existsSync(path.join(userHome, harness))) continue;
-    for (const [name, source] of skills) await linkSkill(source, path.join(userHome, directory, name));
+  for (const [name, source] of skills) {
+    if (installDependencies && existsSync(path.join(source, 'package-lock.json'))) {
+      npm(['ci', '--no-audit', '--no-fund'], { cwd: source, stdio: 'inherit' });
+    }
+    for (const [, directory] of targets) await linkSkill(source, path.join(userHome, directory, name));
   }
 }

@@ -35,15 +35,7 @@ export async function installCli(repositories, userHome = homedir()) {
   const personalRoot = repositories.find(entry => entry.personal)?.root;
   await writeResident(repoRoot, userHome, personalRoot);
 
-  if (personalRoot) {
-    const netcatty = path.join(personalRoot, 'skills/netcatty-ssh');
-    if (existsSync(path.join(netcatty, 'SKILL.md'))) {
-      npm(['ci', '--ignore-scripts', '--omit=optional', '--no-audit', '--no-fund'], { cwd: netcatty, stdio: 'inherit' });
-      const config = path.join(userHome, '.config/netcatty-ssh/config.json');
-      if (!existsSync(config)) console.log(`netcatty-ssh 凭据尚未配置（不影响接入）：请创建 ${config}，说明：${path.join(netcatty, 'SKILL.md')}`);
-    }
-  }
-  await installSkills(repoRoot, userHome, personalRoot);
+  await installSkills(repoRoot, userHome, personalRoot, { installDependencies: true });
 
   for (const { root, personal } of repositories) {
     git(['config', 'infohub.shared', String(!personal)], root);

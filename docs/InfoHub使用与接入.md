@@ -71,13 +71,13 @@ node work-ontology/scripts/install.mjs --config <JSON路径>
 ```
 
 - **挂载内容库**：配置的 `repositories` 列出各库的本地根目录 `root`、Git 地址 `repository` 和可选网页地址 `webUrl`。各库独立维护模型，在 `ontology/ontology.json` 的 `rulesPath` 声明本库规则页。结构化关系只在所在库解析。安装器克隆或复用各个内容库，安装全局命令和 Skill，并为非个人库写入 Git `pre-push` 钩子，按本库模型校验推往 `main` 的提交。
-- **个人补充**：至多一个内容库可设为 `personal: true`。安装器和 `brief` 会把该库 `AI开发工程化/个人做事与协作原则.md` 的「常驻指令」拼到本页指令后面。
+- **个人补充**：至多一个内容库可设为 `personal: true`。安装器和 `brief` 会把该库 `AI开发工程化/个人做事与协作原则.md` 的「常驻指令」拼到本页指令后面。安装时，对含 `package-lock.json` 的 Skill 在其目录运行一次 `npm ci`。
 - **写入范围**：只写本机已安装 harness 的用户级指令文件，改写 `<!-- infohub:begin` 与 `<!-- infohub:end -->` 之间的生成段并保留标记外手写内容。已有文件没有标记时，在末尾追加生成段。Pi 如设置了 `PI_CODING_AGENT_DIR` 或更高优先级的 `AGENTS.override.md`，须核对其实际加载文件。
 - **服务器副本**：无界面的服务器副本由容器持续托管，不得在服务器上运行本机安装脚本。
 
 ### 自动更新
 
-- 安装后的 `infohub brief` 会先将本地 `work-ontology` 快进到 `origin/main`。工具目录有未提交改动、当前分支不是 `main`，或无法快进时，命令会停止并提示。工具更新后，`brief` 会刷新常驻指令与 Skill 链接。
+- 安装后的 `infohub brief` 会先将本地 `work-ontology` 快进到 `origin/main`。拉取失败、工具目录有未提交改动、当前分支不是 `main` 或无法快进时，命令会提示原因和当前版本，并继续输出开工说明。工具更新后，`brief` 会刷新常驻指令与 Skill 链接。
 - 若本机配置了个人常驻指令补充源，补充源更新后同样由 `brief` 或重跑安装脚本刷新生成段。
 
 ### 同步、批注与排错

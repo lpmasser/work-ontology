@@ -35,9 +35,9 @@ test('Linux installer retires desktop without registering or starting synchroniz
   await mkdir(path.join(rootSource, 'ontology')); await writeFile(path.join(rootSource, 'ontology/ontology.json'), '{}');
   await mkdir(path.join(rootSource, 'AI开发工程化'));
   await writeFile(path.join(rootSource, 'AI开发工程化/个人做事与协作原则.md'), '\n## 常驻指令\n\n### 测试\n\n{{INFOHUB_ROOT}}\n\n## 维护与接入\n');
-  const skill = path.join(rootSource, 'skills/netcatty-ssh');
+  const skill = path.join(rootSource, 'skills/packaged-skill');
   await mkdir(skill, { recursive: true });
-  await writeFile(path.join(skill, 'SKILL.md'), '# Netcatty fixture\n');
+  await writeFile(path.join(skill, 'SKILL.md'), '# Packaged Skill fixture\n');
   await writeFile(path.join(skill, 'package.json'), '{"name":"skill-fixture","version":"1.0.0","private":true}');
   await writeFile(path.join(skill, 'package-lock.json'), '{"name":"skill-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"skill-fixture","version":"1.0.0"}}}');
   run(['add', '.'], rootSource, env); run(['commit', '-m', 'fixture'], rootSource, env);
@@ -53,8 +53,7 @@ test('Linux installer retires desktop without registering or starting synchroniz
     ...(withConfig ? ['--config', input] : [])], { env, encoding: 'utf8' });
   const missing = invoke(false); assert.equal(missing.status, 1); assert.match(missing.stderr, /--config/);
   const first = invoke(); assert.equal(first.status, 0, first.stdout + first.stderr);
-  assert.equal(await realpath(path.join(home, '.codex/skills/netcatty-ssh')), await realpath(path.join(root, 'skills/netcatty-ssh')));
-  assert.match(first.stdout, /netcatty-ssh.*凭据尚未配置/);
+  assert.equal(await realpath(path.join(home, '.codex/skills/packaged-skill')), await realpath(path.join(root, 'skills/packaged-skill')));
   const config = await readFile(path.join(home, '.config/infohub/config.json'), 'utf8');
   const resident = await readFile(path.join(home, '.codex/AGENTS.md'), 'utf8');
   assert.deepEqual(JSON.parse(config).repositories, [{ root: await realpath(root), repository,

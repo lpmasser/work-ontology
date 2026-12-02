@@ -62,11 +62,14 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   t.after(() => Promise.all([home, root].map(p => rm(p, { recursive: true, force: true }))));
   await mkdir(path.join(root, 'AI开发工程化'), { recursive: true });
   await writeFile(path.join(root, 'AI开发工程化', '个人做事与协作原则.md'), ENTRY);
-  const netcatty = path.join(root, 'skills/netcatty-ssh');
-  await mkdir(netcatty, { recursive: true });
-  await writeFile(path.join(netcatty, 'SKILL.md'), '# Netcatty fixture\n');
-  await writeFile(path.join(netcatty, 'package.json'), '{"name":"skill-fixture","version":"1.0.0","private":true}');
-  await writeFile(path.join(netcatty, 'package-lock.json'), '{"name":"skill-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"skill-fixture","version":"1.0.0"}}}');
+  const packagedSkill = path.join(root, 'skills/packaged-skill');
+  await mkdir(packagedSkill, { recursive: true });
+  await writeFile(path.join(packagedSkill, 'SKILL.md'), '# Packaged Skill fixture\n');
+  await writeFile(path.join(packagedSkill, 'package.json'), JSON.stringify({
+    name: 'skill-fixture', version: '1.0.0', private: true, scripts: { postinstall: 'node install.cjs' }
+  }));
+  await writeFile(path.join(packagedSkill, 'install.cjs'), "require('node:fs').appendFileSync('install-count', '1');");
+  await writeFile(path.join(packagedSkill, 'package-lock.json'), '{"name":"skill-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"skill-fixture","version":"1.0.0"}}}');
   await mkdir(path.join(home, '.codex'), { recursive: true });
   await mkdir(path.join(home, '.gemini'), { recursive: true });
   const appData = path.join(home, 'AppData/Roaming');
@@ -92,9 +95,9 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   for (const f of ['.config/opencode/AGENTS.md', '.dsh/AGENTS.md', '.pi/agent/AGENTS.md', '.zcode/AGENTS.md']) {
     assert.equal(existsSync(path.join(home, f)), false, f);
   }
-  assert.match(r.stdout, /netcatty-ssh.*凭据尚未配置/);
+  assert.equal(await readFile(path.join(packagedSkill, 'install-count'), 'utf8'), '1');
   for (const dir of ['.codex/skills', '.gemini/config/skills']) {
-    assert.equal(await realpath(path.join(home, dir, 'netcatty-ssh')), await realpath(netcatty));
+    assert.equal(await realpath(path.join(home, dir, 'packaged-skill')), await realpath(packagedSkill));
     assert.equal(await realpath(path.join(home, dir, 'infohub')), await realpath(path.join(repo, 'skill')));
   }
   assert.equal(existsSync(path.join(home, '.claude')), false, 'do not create an absent harness');
