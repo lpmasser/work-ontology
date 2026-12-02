@@ -137,38 +137,52 @@
 
 ## 批注与对象链接
 
-规范批注单独成行，位于正文（整篇批注放在一级标题后）：
+批注存在文档之外：所指文档所在库的 `.infohub/批注/<批注 ID>.md`，一条一个文件。文件格式、定位规则和校验只在 work-ontology `core/annotations.mjs` 定义；本节只写网页要用的接口。前端不解析批注文件，也不自己在正文里找原文，只用服务端给出的结果。
 
-```markdown
-<!-- 批注 2026-11-09 lpmasser：这里需要核实 -->
+### 坐标
 
-<!-- 批注 2026-11-09 GPT-6.1 Sol：第一行
-第二行 -->
-```
+`anchor.from` / `anchor.to` 是**文档展示文本**里的 UTF-16 偏移：按 UTF-8 解码完整文件（含 YAML 属性头），去掉开头 BOM，`\r\n` 和单独的 `\r` 都换成 `\n`。这与 `@otterly/markdown-editor` 公开 API 的位置约定一致。偏移只对 `base`（那一版文件的 ETag）成立；编辑器在这一版之上有本地改动时，由编辑器把高亮随自己的改动映射，`base` 和编辑器载入的版本不一致时重新请求。
 
-写入统一使用全角 `：`；解析也接受半角 `:`。日期是有效日历日期 `YYYY-MM-DD`，作者必须非空、不能跨行或包含冒号；作者可有内部空格。内容非空、可多行，不能嵌套 HTML 注释或包含 `-->`。开始标记前和闭合标记后只允许行内空白，禁止把批注塞在正文行中。前后空白从作者和内容的返回值裁掉，内部换行归一为 `\n`，磁盘原字节始终不改。普通 HTML 注释和 fenced code（至少三个反引号或波浪线，闭合符须同字符且不少于开头长度）中的样例不算批注；YAML 属性头和嵌在正文行内的示例不算正文批注。
+### `GET /api/annotations?source=workspace&path=docs%2Fa.md`
 
-`infohub check`、提交前校验与服务器推送校验共用 core：未闭合、日期非法、缺作者/分隔冒号、空内容或闭合标记后还有正文均报带路径/行号的问题。模型目录内文档按现有范围整体校验，模型目录外显式指定或推送改动的 Markdown 也会校验批注格式。列表保留其他合法批注，并把坏格式列在 issues，不把非法批注当作有效记录。
-
-### `GET /api/annotations?source=workspace`
-
-需要会话，source 同样支持 `workspace` / `main` / `draft:<id>`。扫描指定来源全部可见 Markdown（包括没有属性头的普通文档和模型目录外的文件），不读取其他用户工作区。返回：
+需要会话，`source` 支持 `workspace` / `main` / `draft:<id>`；`path` 是文档路径。返回指向这篇文档的全部批注（对象按 `ontology_id` 匹配，其它文件按路径匹配），按 `created` 升序：
 
 ```json
-{"version":1,"source":"workspace","commit":null,"annotations":[
-  {"path":"docs/a.md","objectId":"work_item-12345678","title":"示例工作","line":12,"endLine":13,"date":"2026-11-09","author":"lpmasser","content":"第一行\n第二行"}
-],"issues":[]}
+{"version":1,"source":"workspace","commit":null,"path":"docs/a.md","base":"\"sha256-...\"","annotations":[
+  {"id":"2026-12-02-3f9a1c2e","author":"lpmasser","via":"web","created":"2026-12-02T07:30:00.000Z","content":"这里写错了\n应该是 11-06",
+   "quote":"11-09","state":"anchored","anchor":{"from":120,"to":125},"deletable":true}
+]}
 ```
 
-`path` 是库内原路径。`objectId` 来自文档头的 ontology_id，`title` 来自 title；没有对应字符串时为 null。它们是文档声明的元数据，不证明对象唯一有效；对象解析错误仍由查询接口的 issues 提供。`line` / `endLine` 为完整原文件的 1 起始行号（包含 YAML 与 BOM，闭合行包含在内），可定位标记/选择范围；不是稳定批注 ID。按路径再按出现顺序返回。列表字段 content 是解析后的展示文本，**不要用它重新序列化未改正文**。
+- `state`：`anchored` 定位成功，`anchor` 有值；`whole` 针对整篇（没有 `quote`）；`ambiguous` 原文出现多处、前后文也分不出，不高亮；`missing` 原文已找不到。后三种 `anchor` 为 null，`quote` 照样返回供展示。
+- `via` 为 `web` 表示网页账号 `author` 在网页上写的；Agent 写的为 null。
+- `deletable` 由服务端判定：只有 `source=workspace`、`via` 为 `web` 且 `author` 是当前登录账号时为 true。前端按它决定是否显示删除，不自己比较作者。
+- 文档不存在时 404 `FILE_NOT_FOUND`。只读来源按请求冻结的 `commit` 读文档和批注。
 
-批注新增/删除仍用现有带版本条件 PUT 原文，未提供独立写接口。删除前先以原文件和当前 ETag 确认行号与作者；列表可能落后于文件，不得拿旧行号直接删新文件。普通文件变更 SSE 已覆盖批注，前端收到相关变化或 ready/reset 时刷新列表。只读来源在请求中固定 commit；workspace 与搜索一样不是多文件事务，遇到并发删除/读取失败返回 503 让客户端重读。Git 读取沿用单次输出 64 MiB 上限。
+### `POST /api/annotations?source=workspace`
+
+```json
+{"path":"docs/a.md","content":"这里写错了","quote":"11-09","prefix":"……选区前最多 32 个字符","suffix":"选区后最多 32 个字符……"}
+```
+
+- `quote`、`prefix`、`suffix` 取自编辑器**当前缓冲区**和选区（按上面的坐标约定），正文不需要先保存；不选文字时三项都省略，表示针对整篇。选中的是还没保存的新文字时，在正文保存前这条批注对别人显示为 `missing`。
+- `content` 去掉首尾空白后不能为空；`quote` 不能含换行以外的控制字符。请求体上限 16 KiB。
+- 作者取当前登录账号，`via` 固定为 `web`，时间由服务端定。
+- 批注不改正文，也不经过 `/api/file` 的版本条件。服务端把请求交给该用户副本的后台同步，由它在远端 `main` 上生成只增加这一个批注文件的提交，跑与推送校验相同的检查后推送；推送成功才返回。
+
+成功 201：`{"version":1,"annotation":{…同 GET 的一项…},"commit":"<main 上的提交>"}`，`state` 按发布时 `main` 上的那一版文档计算。之后几秒内副本快进，收到 `annotations` 事件后再读 GET 即可。
+
+失败：400 `INVALID_ANNOTATION`；403 `READ_ONLY_SOURCE`；404 `FILE_NOT_FOUND`（文档在工作区不存在）；422 `ANNOTATION_REJECTED`（推送校验或权限拒绝，`message` 为原因）；503 `PUBLISH_FAILED`（网络等暂时失败，可重试）；504 `PUBLISH_PENDING`（30 秒内同步还没处理完，请求仍在排队，稍后收到 `annotations` 事件时会出现，不要重复提交）。
+
+### `DELETE /api/annotations?source=workspace&id=2026-12-02-3f9a1c2e`
+
+只能删 `deletable` 为 true 的批注，否则 403 `ANNOTATION_FORBIDDEN`；批注已不存在时 200（视为已删）。发布方式和失败码同 POST。成功 200：`{"version":1,"id":"…","commit":"<main 上的提交，已不存在时为 null>"}`。
 
 ### overview 和 brief 的作者规则
 
-Web overview 的“卡住了”只由工作对象（work_item）上的 **非用户批注** 触发：作者精确匹配服务器用户表任一 username 时视为用户本人，其批注不会触发“卡住了”。不是只比当前登录用户。其他非用户作者视为 Agent/来源。原有归档过滤、待澄清和停滞规则继续，所以用户批注不会消除同一工作本来就有的待澄清/停滞提醒。非工作对象的批注只在批注列表和 CLI brief 中显示。overview v3 的外层形状保持；卡住了的 reason 是第一条非用户批注的内容摘要（50 个 Unicode 字符，多行压成空格）。不再读取 frontmatter attention，没有兼容路径。
+Web overview 的“卡住了”只由工作对象（work_item）上 **`via` 不是 `web`** 的批注触发，即 Agent／来源写的；网页账号写的批注不触发。原有归档过滤、待澄清和停滞规则不变。卡住了的 reason 是第一条这类批注的内容摘要（50 个 Unicode 字符，多行压成空格）。CLI 与 Web 用同一判断，不再需要用户名单。
 
-CLI 从 `~/.config/infohub/config.json` 的可选 `webUser`（单个用户名或用户名数组）取得相同排除集合；缺省为空，全部作者按非用户处理，不猜系统用户名。用安装器 `--web-user lpmasser` 设置；多用户本地配置可写数组。`brief` 的“需关注”包含本项目及项目本身的全部有批注对象，不按作者过滤，每行标题、条数、第一条摘要、路径及已配置网页链接。
+`brief` 的“需关注”列出本项目及项目本身有批注的对象，不按作者过滤，每行标题、条数、第一条摘要、路径及已配置网页链接。
 
 ### 深链接
 
@@ -280,8 +294,9 @@ sync status v1（HTTP 和 SSE 的 status 字段是同一投影）：
 | `files` | `{version:1, source:"workspace", changes:[{path,version: ETag或null}]}` |
 | `sync` | `{version:1, status: <sync status v1>}` |
 | `resync` | `{version:1, source:"workspace", reason:string}` |
+| `annotations` | `{version:1, source:"workspace"}` |
 
-files 中的 `version` 是文件 ETag，删除为 null；最外层 `version` 是协议版本。移动表现为旧路径删除和新路径增加，没有独立 move 事件。事件只表示需要刷新，不包含全文。
+`annotations` 表示该用户副本里的批注有增删（网页写入、Agent 推送后快进到达都会发），客户端对正在显示的文档重新 GET 批注；`ready` 之后也要重读。files 中的 `version` 是文件 ETag，删除为 null；最外层 `version` 是协议版本。移动表现为旧路径删除和新路径增加，没有独立 move 事件。事件只表示需要刷新，不包含全文。
 
 连接建立时发 ready 和当前 sync；收到 ready/reset 或 resync 时重新读取 tree、正在显示的文档、查询结果与 sources。**没有事件历史重放**，`Last-Event-ID` 不作为增量恢复承诺；每次重连都必须按 ready 重建快照。在重新读取期间缓冲或继续处理随后到来的失效事件，避免把旧读取结果当新快照。
 
