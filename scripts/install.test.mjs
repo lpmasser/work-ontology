@@ -65,11 +65,23 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   const packagedSkill = path.join(root, 'skills/packaged-skill');
   await mkdir(packagedSkill, { recursive: true });
   await writeFile(path.join(packagedSkill, 'SKILL.md'), '# Packaged Skill fixture\n');
-  await writeFile(path.join(packagedSkill, 'package.json'), JSON.stringify({
-    name: 'skill-fixture', version: '1.0.0', private: true, scripts: { postinstall: 'node install.cjs' }
-  }));
-  await writeFile(path.join(packagedSkill, 'install.cjs'), "require('node:fs').appendFileSync('install-count', '1');");
-  await writeFile(path.join(packagedSkill, 'package-lock.json'), '{"name":"skill-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"skill-fixture","version":"1.0.0"}}}');
+  const skillPackage = {
+    name: 'skill-fixture', version: '1.0.0', private: true,
+    dependencies: { 'skill-required': 'file:./required' },
+    optionalDependencies: { 'skill-optional': 'file:./optional' }
+  };
+  const lock = { name: skillPackage.name, version: skillPackage.version, lockfileVersion: 3, packages: { '': skillPackage } };
+  for (const [name, directory, metadata] of [
+    ['skill-required', 'required', {}], ['skill-optional', 'optional', { optional: true }]
+  ]) {
+    const dependency = { name, version: '1.0.0' };
+    await mkdir(path.join(packagedSkill, directory));
+    await writeFile(path.join(packagedSkill, directory, 'package.json'), JSON.stringify(dependency));
+    lock.packages[directory] = { ...dependency, ...metadata };
+    lock.packages[`node_modules/${name}`] = { resolved: directory, link: true, ...metadata };
+  }
+  await writeFile(path.join(packagedSkill, 'package.json'), JSON.stringify(skillPackage));
+  await writeFile(path.join(packagedSkill, 'package-lock.json'), JSON.stringify(lock));
   await mkdir(path.join(home, '.codex'), { recursive: true });
   await mkdir(path.join(home, '.gemini'), { recursive: true });
   const appData = path.join(home, 'AppData/Roaming');
@@ -95,7 +107,9 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   for (const f of ['.config/opencode/AGENTS.md', '.dsh/AGENTS.md', '.pi/agent/AGENTS.md', '.zcode/AGENTS.md']) {
     assert.equal(existsSync(path.join(home, f)), false, f);
   }
-  assert.equal(await readFile(path.join(packagedSkill, 'install-count'), 'utf8'), '1');
+  const installed = path.join(packagedSkill, 'node_modules');
+  assert.equal(JSON.parse(await readFile(path.join(installed, 'skill-required/package.json'), 'utf8')).version, '1.0.0');
+  assert.equal(existsSync(path.join(installed, 'skill-optional')), false);
   for (const dir of ['.codex/skills', '.gemini/config/skills']) {
     assert.equal(await realpath(path.join(home, dir, 'packaged-skill')), await realpath(packagedSkill));
     assert.equal(await realpath(path.join(home, dir, 'infohub')), await realpath(path.join(repo, 'skill')));
