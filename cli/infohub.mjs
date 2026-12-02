@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { configureRuntime, readConfig } from '../core/runtime.mjs';
 import { loadVault } from '../core/vault.mjs';
 import { buildOverview } from '../core/overview.mjs';
-import { isUnfinishedWork, needsUserDecision, searchAround } from '../core/engine.js';
+import { isArchivedPath, isUnfinishedWork, needsUserDecision, searchAround } from '../core/engine.js';
 import { findSummaryCli } from '../summary/codexhost.mjs';
 import { ensureSummary, runSummary, setSubscription } from '../summary/loop.mjs';
 import { resolveProject, resolveObjectId, filterObjects, objectVault, queryFindVaults, queryGet, queryAroundVaults, documentAnnotations } from '../core/query.mjs';
@@ -79,7 +79,7 @@ async function handleBrief({ vault, root, webUrl }, project) {
   if (vault.model.rulesPath) output.push(`本库规则: ${path.join(root, vault.model.rulesPath)}`);
 
   // 规范与方法的相关规则：project_id 是该项目，或 applies_to 包含该项目或属于该项目的对象
-  const relatedOfType = type => [...vault.index.objects.values()].filter(obj => obj.type === type
+  const relatedOfType = type => [...vault.index.objects.values()].filter(obj => obj.type === type && !isArchivedPath(obj.path)
     && (obj.frontmatter.project_id === projectId
       || (obj.frontmatter.applies_to ?? []).some(id => id === projectId || projectMemberIds.has(id))));
 

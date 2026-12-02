@@ -131,7 +131,7 @@ function buildIndex(notes, model) {
   return { objects, edges, issues };
 }
 
-const isArchivedPath = filePath => filePath.split('/').includes('archive');
+export const isArchivedPath = filePath => filePath.split('/').includes('archive');
 const isArchivedWorkOrRequirement = object =>
   (object.type === 'requirement' || object.type === 'work_item') && isArchivedPath(object.path);
 

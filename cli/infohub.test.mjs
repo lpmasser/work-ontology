@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, mkdir, writeFile, readFile, copyFile, symlink } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile, copyFile, symlink, rename } from 'node:fs/promises';
 import { findExecutable } from '../core/runtime.mjs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -296,6 +296,19 @@ test('brief outputs the five sections with correct filtering rules', async () =>
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('brief excludes archived standards and methods', async t => {
+  const root = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await rename(path.join(root, 'docs/std2.md'), path.join(root, 'docs/archive/std2.md'));
+  await rename(path.join(root, 'docs/method1.md'), path.join(root, 'docs/archive/method1.md'));
+
+  const result = await runCli(['--root', root, 'brief', 'project-1']);
+  assert.equal(result.code, 0);
+  assert.match(result.stdout, /docs\/std1\.md/);
+  assert.match(result.stdout, /docs\/method2\.md/);
+  assert.doesNotMatch(result.stdout, /docs\/archive\/(std2|method1)\.md/);
 });
 
 test('find filters by type, project, where clauses, text, and handles intersections', async () => {
