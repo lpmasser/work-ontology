@@ -11,8 +11,10 @@ export function resolveObjectId(index, target) {
 
 export function resolveProject(vaults, target) {
   const projects = vaults.flatMap(({ vault }) => [...vault.index.objects.values()].filter(o => o.type === 'project'));
-  const found = projects.find(p => p.id === target || p.title === target);
-  if (found) return found;
+  const ids = projects.filter(p => p.id === target);
+  const matches = ids.length ? ids : projects.filter(p => p.title === target);
+  if (matches.length > 1) throw new Error(`多个库匹配同一项目，请用 --root 指定库: ${target}`);
+  if (matches.length) return matches[0];
   throw new Error(`找不到项目 "${target}"。可用项目:\n${projects.map(p => `  ${p.id}  ${p.title}`).join('\n') || '  (无项目)'}`);
 }
 
@@ -34,7 +36,7 @@ export function queryFind(vault, args, { webUrl } = {}) {
 
 export function queryFindVaults(vaults, args) {
   const options = { whereClauses: [], excludedClauses: [], requiredFields: [] }, words = [];
-  let json = false;
+  let json = false, project;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--json') { json = true; continue; }
@@ -42,7 +44,7 @@ export function queryFindVaults(vaults, args) {
       if (i + 1 >= args.length) throw new Error(`${arg} 缺少参数`);
       const val = args[++i];
       if (arg === '--type') options.type = val;
-      if (arg === '--project') options.projectId = resolveProject(vaults, val).id;
+      if (arg === '--project') { project = resolveProject(vaults, val); options.projectId = project.id; }
       if (arg === '--has') options.requiredFields.push(val);
       if (arg === '--where' || arg === '--where-not') {
         const eq = val.indexOf('=');
@@ -54,7 +56,8 @@ export function queryFindVaults(vaults, args) {
   }
   options.text = words.join(' ');
   if (!options.type && !options.projectId && !options.whereClauses.length && !options.excludedClauses.length && !options.requiredFields.length && !options.text) throw new Error('find 命令必须至少提供一个条件（文本、--type、--project、--where）');
-  const objects = vaults.flatMap(({ vault, webUrl }) => filterObjects(vault, options).map(object => withObjectUrl(object, webUrl)));
+  const selected = project ? vaults.filter(({ vault }) => vault.index.objects.get(project.id) === project) : vaults;
+  const objects = selected.flatMap(({ vault, webUrl }) => filterObjects(vault, options).map(object => withObjectUrl(object, webUrl)));
   return { json, snapshot: { version: 1, objects, issues: vaults.flatMap(({ vault }) => vault.index.issues) } };
 }
 

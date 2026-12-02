@@ -2,6 +2,10 @@ function validateModel(model) {
   if (!Array.isArray(model.folders) || !model.folders.length || !model.primaryKey || !model.objectTypes || !model.relations) {
     throw new Error('本体定义缺少检索目录、主键、对象类或关系定义');
   }
+  if (model.rulesPath !== undefined && (typeof model.rulesPath !== 'string' || !model.rulesPath.endsWith('.md')
+    || model.rulesPath.split('/').some(part => !part || part.startsWith('.') || /[\\:]/.test(part)))) {
+    throw new Error('rulesPath 必须是库内相对 Markdown 路径');
+  }
   const validTypes = types => Array.isArray(types) && types.length
     && new Set(types).size === types.length
     && types.every(type => typeof type === 'string' && Object.hasOwn(model.objectTypes, type));

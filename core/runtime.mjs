@@ -39,15 +39,17 @@ export const executable = name => active?.[name] || name;
 export const currentRuntime = () => active;
 
 // CLI owns Git and synchronization environments. The GUI only boots Node.
-export async function readConfig() {
-  try { return JSON.parse(await readFile(path.join(homedir(), '.config/infohub/config.json'), 'utf8')); }
+export const configPath = (home = homedir()) => path.join(home, '.config/infohub/config.json');
+
+export async function readConfig(file = configPath()) {
+  try { return JSON.parse(await readFile(file, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
 export async function configureRuntime(config) {
   if (config === undefined) config = await readConfig();
   active = config?.runtime;
-  if (active && (!path.isAbsolute(active.node || '') || !path.isAbsolute(active.git || ''))) throw new Error('InfoHub 运行入口需要更新；请重跑 node scripts/install.mjs --root <InfoHub目录>');
+  if (active && (!path.isAbsolute(active.node || '') || !path.isAbsolute(active.git || ''))) throw new Error('InfoHub 运行入口需要更新；请重跑 node scripts/install.mjs');
   // Source/CI usage need not install user-level configuration.
   active ||= { node: process.execPath, git: findExecutable('git') };
   if (!active.git) throw new Error('找不到 Git 可执行文件');

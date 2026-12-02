@@ -191,7 +191,7 @@ test('authentication, path boundary, full text and JSON query parity with CLI', 
     const api = await f.request(route); assert.equal(api.status, 200);
     const cliHome = path.join(f.home, 'cli-home');
     await mkdir(path.join(cliHome, '.config/infohub'), { recursive: true });
-    await writeFile(path.join(cliHome, '.config/infohub/config.json'), JSON.stringify({ webUrl: origin }));
+    await writeFile(path.join(cliHome, '.config/infohub/config.json'), JSON.stringify({ repositories: [{ root: f.workspace, repository: 'fixture', webUrl: origin }] }));
     const cli = await run('node', [path.resolve(import.meta.dirname, '../cli/infohub.mjs'), '--root', f.workspace, ...cliArgs], { env: { HOME: cliHome, USERPROFILE: cliHome } });
     assert.deepEqual(await api.json(), JSON.parse(cli.stdout));
   }

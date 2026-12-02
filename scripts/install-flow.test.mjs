@@ -34,7 +34,7 @@ test('Linux installer retires desktop without registering or starting synchroniz
   await mkdir(rootSource); run(['init', '--initial-branch=main'], rootSource, env);
   await mkdir(path.join(rootSource, 'ontology')); await writeFile(path.join(rootSource, 'ontology/ontology.json'), '{}');
   await mkdir(path.join(rootSource, 'AI开发工程化'));
-  await writeFile(path.join(rootSource, 'AI开发工程化/InfoHub使用入口.md'), '\n## 常驻指令\n\n### 测试\n\n{{INFOHUB_ROOT}}\n\n## 维护与接入\n');
+  await writeFile(path.join(rootSource, 'AI开发工程化/个人做事与协作原则.md'), '\n## 常驻指令\n\n### 测试\n\n{{INFOHUB_ROOT}}\n\n## 维护与接入\n');
   const skill = path.join(rootSource, 'skills/netcatty-ssh');
   await mkdir(skill, { recursive: true });
   await writeFile(path.join(skill, 'SKILL.md'), '# Netcatty fixture\n');
@@ -46,16 +46,19 @@ test('Linux installer retires desktop without registering or starting synchroniz
   const root = path.join(home, 'InfoHub');
   const entry = path.join(base, 'install.mjs');
   await symlink(path.join(import.meta.dirname, 'install.mjs'), entry);
-  const invoke = (withUrl = true) => spawnSync(process.execPath, [entry, '--root', root,
-    ...(withUrl ? ['--infohub-url', 'ssh://git@fixture/InfoHub.git', '--web-url', 'https://infohub.example.test/'] : [])], { env, encoding: 'utf8' });
-  const missing = invoke(false); assert.equal(missing.status, 1); assert.match(missing.stderr, /--infohub-url/);
+  const input = path.join(base, 'config.json');
+  const repository = 'ssh://git@fixture/InfoHub.git';
+  await writeFile(input, JSON.stringify({ repositories: [{ root, repository, webUrl: 'https://infohub.example.test/', personal: true }] }));
+  const invoke = (withConfig = true) => spawnSync(process.execPath, [entry,
+    ...(withConfig ? ['--config', input] : [])], { env, encoding: 'utf8' });
+  const missing = invoke(false); assert.equal(missing.status, 1); assert.match(missing.stderr, /--config/);
   const first = invoke(); assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.equal(await realpath(path.join(home, '.codex/skills/netcatty-ssh')), await realpath(path.join(root, 'skills/netcatty-ssh')));
   assert.match(first.stdout, /netcatty-ssh.*凭据尚未配置/);
   const config = await readFile(path.join(home, '.config/infohub/config.json'), 'utf8');
   const resident = await readFile(path.join(home, '.codex/AGENTS.md'), 'utf8');
-  assert.equal(JSON.parse(config).repository, 'ssh://git@fixture/InfoHub.git');
-  assert.equal(JSON.parse(config).webUrl, 'https://infohub.example.test');
+  assert.deepEqual(JSON.parse(config).repositories, [{ root: await realpath(root), repository,
+    webUrl: 'https://infohub.example.test', personal: true }]);
   const second = invoke(false); assert.equal(second.status, 0, second.stdout + second.stderr);
   assert.equal(await readFile(path.join(home, '.config/infohub/config.json'), 'utf8'), config);
   assert.equal(await readFile(path.join(home, '.codex/AGENTS.md'), 'utf8'), resident);

@@ -22,6 +22,7 @@ process.env.CODEXHOST_CLI_PATH = '';
 process.on('exit', () => { if (ambientCli !== undefined) process.env.CODEXHOST_CLI_PATH = ambientCli; });
 
 const testModel = {
+  rulesPath: 'ontology/本库对象类与写法.md',
   folders: ['ontology', 'docs'],
   primaryKey: 'ontology_id',
   properties: {
@@ -437,7 +438,7 @@ test('root source resolves from --root, config file, or fails with error', async
     await mkdir(path.join(tmpHome, '.config', 'infohub'), { recursive: true });
     await writeFile(
       path.join(tmpHome, '.config', 'infohub', 'config.json'),
-      JSON.stringify({ root }),
+      JSON.stringify({ repositories: [{ root, repository: 'fixture' }] }),
       'utf8'
     );
     const resConfig = await runCli(['get', 'project-1'], tmpHome);
@@ -566,7 +567,7 @@ test('configured links cover CLI text/JSON and brief annotations; only non-web a
   const root = await createFixture(), home = await mkdtemp(path.join(tmpdir(), 'links-home-'));
   t.after(() => Promise.all([root, home].map(p => rm(p, { recursive: true, force: true }))));
   await mkdir(path.join(home, '.config/infohub'), { recursive: true });
-  await writeFile(path.join(home, '.config/infohub/config.json'), JSON.stringify({ root, webUrl: 'https://infohub.example.test/' }));
+  await writeFile(path.join(home, '.config/infohub/config.json'), JSON.stringify({ repositories: [{ root, repository: 'fixture', webUrl: 'https://infohub.example.test/' }] }));
   await writeAnnotation(root, '2026-11-09-00000001', { target: 'work-1', author: 'alice', via: 'web', content: '给 Agent' });
   await writeAnnotation(root, '2026-11-09-00000002', { target: 'work-1', author: 'bob', via: 'web', content: '另一个用户' });
   for (const args of [['find', '--type', 'project'], ['get', 'project-1'], ['around', 'work-1']]) {
@@ -635,7 +636,7 @@ async function ownerFixture(t) {
   }));
   const work = owner => `---\nontology_id: "work-a"\nontology_type: "work_item"\ntitle: "面板化线"\nprogress: "实施中"\n${owner ? `owner_thread: "${owner}"\n` : ''}---\n`;
   await writeFile(path.join(root, 'docs/work.md'), work(OWNER));
-  return { root, work };
+  return { root, home, work };
 }
 
 test('owner_thread passes only as a complete thread link on a work item', async t => {
@@ -657,10 +658,14 @@ test('owner_thread passes only as a complete thread link on a work item', async 
 test('unsubscribe opts the current owner out of the work summary and subscribe restores it', async t => {
   const f = await ownerFixture(t);
   const optOut = async () => JSON.parse(await readFile(path.join(f.root, '.git/infohub-summary/optout.json'), 'utf8'));
-  const off = await runCli(['--root', f.root, 'unsubscribe', 'work-a']);
+  await mkdir(path.join(f.home, '.config/infohub'), { recursive: true });
+  await writeFile(path.join(f.home, '.config/infohub/config.json'),
+    JSON.stringify({ repositories: [{ root: f.root, repository: 'fixture', personal: true }] }));
+  const subscription = command => runCli([command, 'work-a'], f.home);
+  const off = await subscription('unsubscribe');
   assert.equal(off.code, 0, off.stderr);
   assert.deepEqual(await optOut(), { 'work-a': OWNER });
-  const on = await runCli(['--root', f.root, 'subscribe', 'work-a']);
+  const on = await subscription('subscribe');
   assert.equal(on.code, 0, on.stderr);
   assert.deepEqual(await optOut(), {});
   await writeFile(path.join(f.root, 'docs/work.md'), f.work(null));
@@ -708,7 +713,7 @@ test('around excludes archived requirements and work items by default and lists 
   ]);
 });
 
-test('check prints self-check hint and adjacent capabilities only for capability paths without changing exit code', async t => {
+test('check prints local rules and adjacent capabilities without changing exit code', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'infohub-cap-hint-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, 'ontology'), { recursive: true });
@@ -731,7 +736,7 @@ test('check prints self-check hint and adjacent capabilities only for capability
   const capClean = await runCli(['--root', root, 'check', path.join(root, 'docs', 'cap-b.md')]);
   assert.equal(capClean.code, 0);
   assert.ok(capClean.stdout.includes('无问题'));
-  assert.ok(capClean.stdout.includes('ontology/InfoHub文档约定.md#写能力页前的自查'));
+  assert.ok(capClean.stdout.includes('本库对象类与写法.md#写能力页前的自查'));
   assert.ok(capClean.stdout.includes('底层能力 — docs/cap-a.md'));
   assert.ok(capClean.stdout.includes('上层能力 — docs/cap-c.md'));
 
@@ -739,12 +744,18 @@ test('check prints self-check hint and adjacent capabilities only for capability
   assert.equal(nonCap.code, 0);
   assert.ok(nonCap.stdout.includes('无问题'));
   assert.ok(!nonCap.stdout.includes('写能力页前的自查'));
+  assert.ok(!nonCap.stdout.includes('改文档前通读'));
+
+  const project = await runCli(['--root', root, 'check', path.join(root, 'docs', 'proj.md')]);
+  assert.equal(project.code, 0);
+  assert.ok(project.stdout.includes('本库对象类与写法.md#改文档前通读'));
+  assert.ok(!project.stdout.includes('写能力页前的自查'));
 
   await writeFile(path.join(root, 'docs', 'cap-b.md'), '---\nontology_id: "cap-b"\nontology_type: "capability"\ntitle: "核心能力"\nproject_id: "proj-1"\ndepends_on:\n  - "cap-a"\n  - "cap-missing"\n---\n', 'utf8');
   const capBroken = await runCli(['--root', root, 'check', path.join(root, 'docs', 'cap-b.md')]);
   assert.equal(capBroken.code, 1);
   assert.ok(capBroken.stdout.includes('共 1 个问题'));
-  assert.ok(capBroken.stdout.includes('ontology/InfoHub文档约定.md#写能力页前的自查'));
+  assert.ok(capBroken.stdout.includes('本库对象类与写法.md#写能力页前的自查'));
   assert.ok(capBroken.stdout.includes('底层能力 — docs/cap-a.md'));
   assert.ok(capBroken.stdout.includes('上层能力 — docs/cap-c.md'));
 });

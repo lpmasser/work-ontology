@@ -5,21 +5,21 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { renderResident, mergeResident } from './install.mjs';
+import { renderResident, mergeResident } from '../core/resident.mjs';
 import { commandLocation } from './install-command.mjs';
 import { npm } from './npm.mjs';
 
 const ENTRY = `---
-title: "InfoHub使用入口"
+title: "个人做事与协作原则"
 ---
 
-# InfoHub使用入口
+# 个人做事与协作原则
 
 说明。
 
 ## 常驻指令
 
-### InfoHub
+### 个人库
 
 \`{{INFOHUB_ROOT}}\` 是上下文层。
 
@@ -32,8 +32,10 @@ title: "InfoHub使用入口"
 不应出现在输出里。
 `;
 
+const BASE = '# InfoHub 使用与接入\n\n## 常驻指令\n\n### InfoHub\n\n工具指令。\n';
+
 test('renderResident 只取常驻指令一节，替换路径并把三级标题提成一级', () => {
-  const out = renderResident(ENTRY, '/data/InfoHub');
+  const out = renderResident(BASE, ENTRY, '/data/InfoHub');
   assert.match(out, /^<!-- infohub:begin .*work-ontology/);
   assert.match(out, /<!-- infohub:end -->\n$/);
   assert.match(out, /\n# InfoHub\n/);
@@ -43,15 +45,15 @@ test('renderResident 只取常驻指令一节，替换路径并把三级标题�
 });
 
 test('mergeResident 只替换生成段，保留标记外手写的内容', () => {
-  const block = renderResident(ENTRY, '/new');
-  const old = '手写前言\n\n' + renderResident(ENTRY, '/old') + '\n# 手写补充\n';
+  const block = renderResident(BASE, ENTRY, '/new');
+  const old = '手写前言\n\n' + renderResident(BASE, ENTRY, '/old') + '\n# 手写补充\n';
   const out = mergeResident(old, block);
   assert.equal(out, '手写前言\n\n' + block + '\n# 手写补充\n');
-  assert.equal(mergeResident('旧版整份生成\n', block), block);
+  assert.equal(mergeResident('手写指令\n', block), '手写指令\n\n' + block);
 });
 
 test('renderResident 缺少常驻指令一节时报错', () => {
-  assert.throws(() => renderResident('# 空\n', '/x'), /常驻指令/);
+  assert.throws(() => renderResident('# 空\n'), /常驻指令/);
 });
 
 test('安装全局命令并只给已安装的 harness 写常驻指令', async t => {
@@ -59,7 +61,7 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   const root = await mkdtemp(path.join(tmpdir(), 'infohub-root-'));
   t.after(() => Promise.all([home, root].map(p => rm(p, { recursive: true, force: true }))));
   await mkdir(path.join(root, 'AI开发工程化'), { recursive: true });
-  await writeFile(path.join(root, 'AI开发工程化', 'InfoHub使用入口.md'), ENTRY);
+  await writeFile(path.join(root, 'AI开发工程化', '个人做事与协作原则.md'), ENTRY);
   const netcatty = path.join(root, 'skills/netcatty-ssh');
   await mkdir(netcatty, { recursive: true });
   await writeFile(path.join(netcatty, 'SKILL.md'), '# Netcatty fixture\n');
@@ -80,7 +82,9 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   const repo = path.resolve(import.meta.dirname, '..');
   npm(['link', '--no-audit', '--no-fund'], { cwd: repo, env, stdio: 'pipe' });
   const script = new URL('./install.mjs', import.meta.url).href;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const { installCli } = await import(${JSON.stringify(script)}); await installCli(process.argv[1]);`, root], { env, encoding: 'utf8' });
+  const git = spawnSync('git', ['init', '--initial-branch=main'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(git.status, 0, git.stderr);
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const { installCli } = await import(${JSON.stringify(script)}); await installCli([{ root: process.argv[1], repository: "fixture", personal: true }]);`, root], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   for (const f of ['.codex/AGENTS.md', '.gemini/GEMINI.md']) {
     assert.match(await readFile(path.join(home, f), 'utf8'), new RegExp('`' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '` 是上下文层'));
@@ -88,7 +92,6 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   for (const f of ['.config/opencode/AGENTS.md', '.dsh/AGENTS.md', '.pi/agent/AGENTS.md', '.zcode/AGENTS.md']) {
     assert.equal(existsSync(path.join(home, f)), false, f);
   }
-  assert.match(r.stdout, /未安装，跳过常驻指令/);
   assert.match(r.stdout, /netcatty-ssh.*凭据尚未配置/);
   for (const dir of ['.codex/skills', '.gemini/config/skills']) {
     assert.equal(await realpath(path.join(home, dir, 'netcatty-ssh')), await realpath(netcatty));

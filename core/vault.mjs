@@ -20,10 +20,11 @@ async function collectMarkdownFiles(dir) {
 
 export const MODEL_PATH = 'ontology/ontology.json';
 
-export async function loadVault(root, { modelText } = {}) {
+export async function loadVault(root) {
   const modelPath = path.join(root, MODEL_PATH);
+  let modelText;
   try {
-    modelText ??= await readFile(modelPath, 'utf8');
+    modelText = await readFile(modelPath, 'utf8');
   } catch (err) {
     throw new Error(`模型文件缺失: ${modelPath} (${err.message})`);
   }

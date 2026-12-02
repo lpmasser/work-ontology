@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
 import { realpathSync } from 'node:fs';
@@ -13,12 +14,14 @@ import { ensureSummary, runSummary, setSubscription } from '../summary/loop.mjs'
 import { resolveProject, resolveObjectId, filterObjects, objectVault, queryFindVaults, queryGet, queryAroundVaults, documentAnnotations } from '../core/query.mjs';
 import { checkPaths, selectIssues } from '../core/validation.mjs';
 import { annotationSummary, annotationPath, newAnnotationId, serializeAnnotation, selectionContext, displayText, documentObjectId } from '../core/annotations.mjs';
-import { withObjectUrl, objectLocation, normalizeWebUrl } from '../core/links.mjs';
+import { withObjectUrl, objectLocation } from '../core/links.mjs';
+import { repositoryConfig, repositoryForPath, resolveRepositories } from '../core/repositories.mjs';
 import { command as syncCommand, concerns } from '../sync/command.mjs';
 import { ensureOnDemand } from '../sync/on-demand.mjs';
-import { git, REMOTE_PREFIX } from '../sync/git.mjs';
-import { modelCopy, checkModelCopy, publishModelCopy } from '../sync/model-copy.mjs';
-import { writeResident, TEAM_SOURCE } from '../core/resident.mjs';
+import { writeResident } from '../core/resident.mjs';
+import { updateTool } from './update.mjs';
+
+const toolRoot = path.resolve(import.meta.dirname, '..');
 
 const USAGE = `用法: infohub <命令> [参数...]
 
@@ -31,11 +34,10 @@ const USAGE = `用法: infohub <命令> [参数...]
   annotations [项目|ID|路径]                                 列出批注（先拉一次远端）；不给参数列出全部
   annotate <ID或路径> --author <作者> [--quote <原文>] <内容>  写一条批注（只改工作区，随修正一起提交）
   annotations delete <批注ID>                                删除一条批注（只改工作区，随修正一起提交）
-  check [路径...]                                           校验对象与模型（有错误退出码 1；含能力页时附自查提示）
+  check [路径...]                                           校验对象与模型（有错误退出码 1；附本库文档自查提示）
   subscribe <工作 ID>                                       给这件工作现在的负责会话恢复订阅工作汇总
   unsubscribe <工作 ID>                                     退订工作汇总（工作暂停时用；换了负责会话会自动给新人订上）
   sync run|status|logs                               前台同步或查看状态（brief/check 按需启动；服务器由 Docker 托管）
-  model publish                                            发布共享模型副本并一起提交暂存的个人库改动
   help                                                     显示帮助信息
 
 选项:
@@ -74,6 +76,7 @@ async function handleBrief({ vault, root, webUrl }, project) {
   const location = object => objectLocation(withObjectUrl(object, webUrl));
   const output = [];
   output.push(`项目入口: ${location(project)}`);
+  if (vault.model.rulesPath) output.push(`本库规则: ${path.join(root, vault.model.rulesPath)}`);
 
   // 规范与方法的相关规则：project_id 是该项目，或 applies_to 包含该项目或属于该项目的对象
   const relatedOfType = type => [...vault.index.objects.values()].filter(obj => obj.type === type
@@ -220,22 +223,26 @@ async function handleSubscription(root, index, id, subscribed) {
   return 0;
 }
 
-const CAPABILITY_SELF_CHECK_REF = 'ontology/InfoHub文档约定.md#写能力页前的自查';
-const SHARED_CAPABILITY_SELF_CHECK_REF = 'ontology/本体总纲.md#写能力页前的自查';
+const CURRENT_TYPES = new Set(['project', 'capability', 'standard', 'method', 'requirement']);
 
-function printCapabilityCheckHints(vault, targets, reference) {
-  if (!targets.length) return;
-  const byPath = new Map([...vault.index.objects.values()].map(obj => [obj.path, obj]));
-  const capabilities = [...new Set(targets)]
-    .map(target => byPath.get(target))
-    .filter(obj => obj?.type === 'capability');
-  if (!capabilities.length) return;
+function printCheckHints({ vault, root }, targets, full) {
+  const notes = vault.notes.filter(note => CURRENT_TYPES.has(note.frontmatter.ontology_type)
+    && (full || targets.includes(note.path)));
+  if (!notes.length) return;
+  if (!vault.model.rulesPath) throw new Error(`${root} 的 ontology.json 缺少 rulesPath`);
+  const reference = path.join(root, vault.model.rulesPath);
+  console.log(`\n文档自查提示：${reference}#改文档前通读`);
+  if (!notes.some(note => note.frontmatter.ontology_type === 'capability')) return;
+  console.log(`能力页自查提示：${reference}#写能力页前的自查`);
+  if (full) return;
+
+  const capabilities = [...vault.index.objects.values()]
+    .filter(obj => obj.type === 'capability' && targets.includes(obj.path));
   const dependsOn = vault.model.relations.depends_on;
   const hasDependsOn = Boolean(dependsOn && (dependsOn.sourceTypes.includes('capability') || dependsOn.targetTypes.includes('capability')));
   for (const cap of capabilities) {
     console.log('');
-    console.log(`能力页自查提示：${cap.title} — ${cap.path}`);
-    console.log(`  自查清单：${reference}`);
+    console.log(`${cap.title} — ${cap.path}`);
     const groups = hasDependsOn
       ? searchAround(vault.index, vault.model, { ids: [cap.id], relation: 'depends_on', direction: 'both' }).groups.filter(g => g.total > 0)
       : [];
@@ -252,7 +259,7 @@ function printCapabilityCheckHints(vault, targets, reference) {
   }
 }
 
-async function handleCheck({ vault, root }, paths, reference) {
+async function handleCheck({ vault, root }, paths) {
   const targets = await checkPaths(root, paths, vault.model);
   const issues = paths.length ? selectIssues(vault.index.issues, targets) : vault.index.issues;
 
@@ -271,13 +278,8 @@ async function handleCheck({ vault, root }, paths, reference) {
     console.log(`\n提醒：还有 ${reminders.length} 条批注待处理（处理完用 infohub annotations delete <批注ID> 删除）`);
     for (const annotation of reminders) console.log([`  ${annotation.docPath ?? annotation.file}`, ...annotationLines(annotation, '    ')].join('\n'));
   }
-  printCapabilityCheckHints(vault, targets, reference);
+  printCheckHints({ vault, root }, targets, !paths.length);
   return issues.length === 0 ? 0 : 1;
-}
-
-function contains(root, absolute) {
-  const relative = path.relative(root, absolute);
-  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
 async function startSync(root, refresh) {
@@ -293,7 +295,7 @@ async function resolveDocument(vaults, target) {
     return { entry, docPath: object.path, target: object.id };
   }
   const absolute = await realpath(target).catch(() => null);
-  const owner = absolute && vaults.find(({ root }) => contains(root, absolute));
+  const owner = absolute && repositoryForPath(vaults, absolute);
   if (!owner) throw new Error(`找不到对象或库内文件: ${target}`);
   const docPath = path.relative(owner.root, absolute).split(path.sep).join('/');
   return { entry: owner, docPath, target: documentObjectId(await readFile(absolute, 'utf8')) ?? docPath };
@@ -303,11 +305,13 @@ async function handleAnnotations(vaults, params) {
   const [target, ...rest] = params;
   if (rest.length) throw new Error('annotations 只接受一个项目、ID 或路径');
   let rows = vaults.flatMap(entry => entry.vault.index.annotations.map(annotation => ({ entry, annotation })));
-  const projects = vaults.flatMap(({ vault }) => [...vault.index.objects.values()].filter(o => o.type === 'project'));
-  const project = target && projects.find(p => p.id === target || p.title === target);
-  if (project) {
-    rows = rows.filter(({ entry, annotation }) => [...entry.vault.index.objects.values()].some(object => object.path === annotation.docPath
-      && (object.id === project.id || object.frontmatter.project_id === project.id)));
+  const hasProject = target && vaults.some(({ vault }) => [...vault.index.objects.values()]
+    .some(o => o.type === 'project' && (o.id === target || o.title === target)));
+  if (hasProject) {
+    const project = resolveProject(vaults, target);
+    rows = rows.filter(({ entry, annotation }) => entry.vault.index.objects.get(project.id) === project
+      && [...entry.vault.index.objects.values()].some(object => object.path === annotation.docPath
+        && (object.id === project.id || object.frontmatter.project_id === project.id)));
   } else if (target) {
     const { entry, docPath } = await resolveDocument(vaults, target);
     rows = documentAnnotations(entry.vault.index, docPath).map(annotation => ({ entry, annotation }));
@@ -360,47 +364,37 @@ async function handleAnnotationDelete(vaults, id) {
   console.log('它只在工作区里删除，和修正文档的改动一起提交推送');
 }
 
-async function configuredVaults(config, cliRoot) {
-  const entries = [
-    { root: config.root, shared: Boolean(config.team), webUrl: normalizeWebUrl(config.webUrl) },
-    { root: config.personalRoot, personal: true, webUrl: normalizeWebUrl(config.personalWebUrl) },
-  ].filter(entry => entry.root);
-  if (!cliRoot) return Promise.all(entries.map(async entry => ({ ...entry, root: await realpath(entry.root) })));
-  const root = await realpath(cliRoot);
-  const entry = entries.find(entry => [root, path.resolve(cliRoot)].includes(path.resolve(entry.root)));
-  return [{ ...entry, root, webUrl: entry ? entry.webUrl : entries.length < 2 ? normalizeWebUrl(config.webUrl) : undefined }];
-}
-
-async function checkVaults(entries, paths, config, summaryCli) {
+async function checkVaults(entries, paths, summaryCli) {
   const targets = new Map();
   if (!paths.length) for (const entry of entries) targets.set(entry, []);
   for (const input of paths) {
     const absolute = await realpath(input);
-    const entry = entries.find(({ root }) => contains(root, absolute));
+    const entry = repositoryForPath(entries, absolute);
     if (!entry) throw new Error(`路径不在库内: ${input}`);
     if (!targets.has(entry)) targets.set(entry, []);
     targets.get(entry).push(absolute);
   }
 
-  const personal = [...targets.keys()].find(entry => entry.personal);
-  const shared = personal && await realpath(config.root);
-  if (personal) {
-    await startSync(shared, true);
-    await checkModelCopy(personal.root, await modelCopy(shared));
-  }
   let exit = 0;
   for (const [entry, files] of targets) {
-    if (!entry.shared || !personal) await startSync(entry.root, false);
-    if (!config.team || entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
-    let reference = CAPABILITY_SELF_CHECK_REF;
-    if (entry.shared) reference = SHARED_CAPABILITY_SELF_CHECK_REF;
-    if (entry.personal) reference = path.join(shared, SHARED_CAPABILITY_SELF_CHECK_REF);
-    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files, reference));
+    await startSync(entry.root, false);
+    if (entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
+    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files));
   }
   return exit;
 }
 
-export async function main(argv = process.argv.slice(2)) {
+function restartBrief(argv) {
+  // Load the updated command and all its imports in a fresh Node process.
+  const script = `import { run } from ${JSON.stringify(import.meta.url)}; await run(process.argv.slice(2), true);`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', script, '--', '.', ...argv],
+    { stdio: 'inherit', windowsHide: true });
+  if (child.error) throw child.error;
+  if (child.signal) throw new Error(`更新后的 brief 已中断：${child.signal}`);
+  return child.status;
+}
+
+export async function main(argv = process.argv.slice(2), updated = false) {
   const { root: cliRoot, args } = parseCliArgs(argv);
   const [command, ...params] = args;
 
@@ -409,43 +403,43 @@ export async function main(argv = process.argv.slice(2)) {
     return command === 'help' ? 0 : 1;
   }
 
-  const config = await readConfig() || {};
-  if (!cliRoot && !config.root) throw new Error('未指定 InfoHub 根目录；请使用 --root <dir> 或运行 scripts/install.mjs。');
-  const summaryCli = !config.team || config.personalRoot ? findSummaryCli() : null;
+  const config = await readConfig();
+  if (!cliRoot && !config) throw new Error('未指定 InfoHub 根目录；请使用 --root <dir> 或运行 scripts/install.mjs。');
+  const summaryCli = command === 'brief' || command === 'check' ? findSummaryCli() : null;
   await configureRuntime(config);
-  const entries = await configuredVaults(config, cliRoot);
-  const primary = entries[0];
-  const local = entries.find(({ root }) => contains(root, process.cwd())) || primary;
-
-  if (command === 'sync') { await syncCommand(local.root, params); return 0; }
-  if (command === 'check') return await checkVaults(entries, params, config, summaryCli);
-  if (command === 'model') {
-    if (!config.modelPublisher || cliRoot || params.length !== 1 || params[0] !== 'publish') {
-      throw new Error('只有配置为发布端的双库安装可运行 infohub model publish');
-    }
-    await startSync(primary.root, true);
-    await publishModelCopy(config.personalRoot, await modelCopy(primary.root), { includeStaged: true });
-    await startSync(config.personalRoot, false);
-    return 0;
+  const configured = config && (!cliRoot || config.repositories) ? repositoryConfig(config) : [];
+  const installed = config?.runtime?.cli === import.meta.filename;
+  if (command === 'brief') {
+    if (!params[0]) throw new Error('brief 命令缺少 <项目> 参数');
+    if (installed && !updated && await updateTool(toolRoot)) return restartBrief(argv);
   }
 
+  let entries;
+  if (cliRoot) {
+    const root = await realpath(cliRoot);
+    const matching = configured.find(entry => entry.root === root || entry.root === path.resolve(cliRoot));
+    entries = [matching || { root }];
+  } else {
+    entries = await resolveRepositories(configured);
+  }
+  const local = repositoryForPath(entries, process.cwd()) || entries[0];
+
+  if (command === 'sync') { await syncCommand(local.root, params); return 0; }
+  if (command === 'check') return await checkVaults(entries, params, summaryCli);
   if (command === 'summary' && params[0] === 'run') {
-    if (config.team && !local.personal) throw new Error('共享库不启用工作汇总');
+    if (!local.personal) throw new Error('工作汇总只在个人库启用');
     await runSummary(local.root);
     return 0;
   }
   if (command === 'brief') {
-    if (!params[0]) throw new Error('brief 命令缺少 <项目> 参数');
-    if (primary.shared) {
-      const shared = primary.root;
-      const personal = entries.find(entry => entry.personal)?.root;
-      await startSync(shared, true);
-      if (personal) await startSync(personal, true);
-      const teamSource = (await git(shared, ['show', `${REMOTE_PREFIX}main:${TEAM_SOURCE}`])).stdout;
-      await writeResident(shared, homedir(), { teamSource, personalRoot: config.personalRoot });
-      if (personal && config.modelPublisher) await publishModelCopy(personal, await modelCopy(shared));
-    } else if (entries.length === 1) {
-      await startSync(primary.root, true);
+    for (const { root } of entries) await startSync(root, true);
+    if (installed) {
+      const personalRoot = configured.find(entry => entry.personal)?.root;
+      await writeResident(toolRoot, homedir(), personalRoot);
+      if (updated) {
+        const { installSkills } = await import('../scripts/install-skills.mjs');
+        await installSkills(toolRoot, homedir(), personalRoot);
+      }
     }
   }
 
@@ -465,7 +459,7 @@ export async function main(argv = process.argv.slice(2)) {
     case 'brief': {
       const project = resolveProject(vaults, params[0]);
       const entry = vaults.find(({ vault }) => vault.index.objects.get(project.id) === project);
-      if (!config.team || entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
+      if (entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
       await handleBrief(entry, project);
       return 0;
     }
@@ -489,8 +483,8 @@ export async function main(argv = process.argv.slice(2)) {
     }
     case 'subscribe':
     case 'unsubscribe': {
-      const entry = config.team ? vaults.find(entry => entry.personal) : vaults[0];
-      if (!entry) throw new Error('共享库不启用工作汇总');
+      const entry = vaults.find(entry => entry.personal);
+      if (!entry) throw new Error('工作汇总只在个人库启用');
       return await handleSubscription(entry.root, entry.vault.index, params[0], command === 'subscribe');
     }
     default:
@@ -499,12 +493,13 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
+export async function run(argv, updated) {
   try {
-    const exitCode = await main();
-    process.exitCode = exitCode;
+    process.exitCode = await main(argv, updated);
   } catch (err) {
     console.error(`错误: ${err.message}`);
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) await run();

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { MODEL_PATH } from '../core/vault.mjs';
 
 export function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: {
@@ -15,11 +16,16 @@ export function checkAccess(url) {
 }
 export async function ensureInfoHub(root, url) {
   checkAccess(url);
-  if (existsSync(root)) {
-    if (!existsSync(path.join(root, '.git')) || !existsSync(path.join(root, 'ontology/ontology.json'))) throw new Error(`目录已存在且不是 InfoHub Git 副本：${root}；请选择 --root <目录>，不会覆盖已有内容。`);
-    console.log(`使用已有 InfoHub：${root}`); return;
+  if (!existsSync(root)) {
+    await mkdir(path.dirname(root), { recursive: true });
+    git(['clone', '--', url, root]);
+    console.log(`已克隆 InfoHub：${root}`);
   }
-  await mkdir(path.dirname(root), { recursive: true });
-  git(['clone', '--', url, root]);
-  console.log(`已克隆 InfoHub：${root}`);
+  if (!existsSync(path.join(root, '.git')) || !existsSync(path.join(root, MODEL_PATH))) {
+    throw new Error(`不是 InfoHub Git 副本：${root}`);
+  }
+  if (git(['config', '--get', 'remote.origin.url'], root) !== url) {
+    throw new Error(`InfoHub 配置的 repository 与本地 Git origin 不同：${root}`);
+  }
+  console.log(`使用 InfoHub：${root}`);
 }
