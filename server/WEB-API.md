@@ -33,7 +33,7 @@
 | 413 | `BODY_TOO_LARGE` / 文件写入超过 32 MiB，JSON 请求超过 16 KiB |
 | 428 | `VERSION_REQUIRED` / 写、删、移缺少版本条件 |
 | 429 | `LOGIN_RATE_LIMITED` / 同一连接地址和用户名一分钟内失败 10 次，稍后重试 |
-| 503 | `WORKSPACE_BUSY` / 工作区被同步或 Git 操作占用，稍后重试；`SOURCE_UNAVAILABLE` / Git 读取暂时失败 |
+| 503 | `WORKSPACE_BUSY` / 工作区被同步或 Git 操作占用，稍后重试；`SOURCE_UNAVAILABLE` / Git 读取暂时失败或共享库尚未初始化，见 `message` |
 | 500 | 服务器读取/内部错误，不返回本机路径或秘密。保留用户正在编辑的内容并展示错误 |
 
 409 后应保留浏览器内容，让用户选择重新载入或用最新版本明确重试。禁止自动取新 ETag 后无提示覆盖。503 可以延时重试，依然使用原版本条件。
@@ -337,3 +337,5 @@ identity 可选，不配置时保留原有系统用户名、主机名及持久�
 Web 与同步需使用相同的绝对挂载路径和共享 PID namespace（例如 Web 使用 Compose `pid: service:sync` 加入同步容器），让 PID lease 和 `sync status.running` 有真实含义。独立 namespace 也避免其他服务的 Git 进程因权限不足让本副本保守暂停。共享锁覆盖 Web 的核对版本与原子落盘、同步快进、自动提交；不覆盖不遵守该锁的外部编辑器/Agent。服务器用户副本只由 Web 和配套同步写入；本地 Agent 继续使用各自本地 clone。
 
 Web 默认监听 3000；通过反代提供 HTTPS，只在宿主机 loopback 映射应用端口。读写 JSON 请求最长 30 秒；Git 来源读取最长 15 秒、单次输出上限 64 MiB；工作区写锁最多等 5 秒后返回 503。生产新建/修改/冲突测试必须在临时仓库执行，防止闲置自动提交测试内容。
+
+128 使用[独立的部署配置](deploy-128/README.md)。配置 `tls` 下的 `cert` 和 `key` 时，Web 直接提供 HTTPS。共享库还未同步到含本体模型的 `main` 时，登录、会话和退出照常，工作区接口返回 503 `SOURCE_UNAVAILABLE`。

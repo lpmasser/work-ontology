@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import { buildOverview } from '../core/overview.mjs';
 import { queryFind, queryGet, queryAround } from '../core/query.mjs';
 import { inspectMarkdown } from '../core/annotations.mjs';
 import { status } from '../sync/command.mjs';
+import { exists, value } from '../sync/git.mjs';
 import { Sessions, validHash } from './web-auth.mjs';
 import { Files, HttpError, etag, contentType, safePath, filePath } from './web-files.mjs';
 import { WorkspaceEvents } from './web-events.mjs';
@@ -67,7 +69,8 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
     if (!(await stat(path.join(workspace, '.git'))).isDirectory()) throw new Error('Web 工作区必须是普通 Git clone');
     const syncConfig = JSON.parse(await readFile(path.join(workspace, '.git/infohub-sync/config.json'), 'utf8'));
     if (syncConfig.workspaceLock !== true) throw new Error('Web 工作区必须先配置 workspaceLock: true');
-    roots.add(workspace); names.add(entry.username); users.push({ ...entry, workspace });
+    const shared = await value(workspace, ['config', '--type=bool', '--default=false', '--get', 'infohub.shared']) === 'true';
+    roots.add(workspace); names.add(entry.username); users.push({ ...entry, workspace, shared });
   }
   let staticDir;
   if (config.staticDir !== undefined) {
@@ -84,7 +87,9 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
     }
   } catch (error) { await Promise.all([...workspaces.values()].map(w => w.events.close())); throw error; }
 
-  const server = http.createServer(async (req, res) => {
+  const tls = config.tls && { cert: await readFile(config.tls.cert), key: await readFile(config.tls.key) };
+  const server = tls ? https.createServer(tls) : http.createServer();
+  server.on('request', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     try {
@@ -116,6 +121,9 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       const { files, events } = workspaces.get(session.user.username);
       if (route === '/api/session' && req.method === 'GET') { send(res, 200, { version: 1, username: session.user.username, expiresAt: new Date(session.expires).toISOString() }); return; }
       if (route === '/api/logout' && req.method === 'POST') { send(res, 200, { version: 1, ok: true }, { 'Set-Cookie': sessions.logout(req) }); return; }
+      if (session.user.shared && !await exists(await safePath(files.root, 'ontology/ontology.json'))) {
+        throw new HttpError(503, 'SOURCE_UNAVAILABLE', '共享库尚未初始化，等待发布含本体模型的 main');
+      }
       if (route === '/api/events' && req.method === 'GET') { events.subscribe(req, res); return; }
       if (route === '/api/sources' && req.method === 'GET') { send(res, 200, { version: 1, sources: await files.listSources(await status(files.root)) }); return; }
       const source = url.searchParams.get('source');

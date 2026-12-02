@@ -96,9 +96,16 @@ export async function command(root, args) {
   const abort = new AbortController();
   const stop = () => abort.abort();
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
+  try { await runSync(root, { overrides, includeExisting, onDemand, exitSeconds, signal: abort.signal }); }
+  finally {
+    process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop);
+  }
+}
+
+export async function runSync(root, { overrides, includeExisting, onDemand, exitSeconds, signal }) {
   let release;
   try {
-    const ctx = await context(root, abort.signal);
+    const ctx = await context(root, signal);
     await mkdir(ctx.home, { recursive: true });
     release = await lease(path.join(ctx.home, 'daemon.pid'), { ifBusy: onDemand });
     if (!release) return;
@@ -106,25 +113,22 @@ export async function command(root, args) {
     if (!await json(path.join(ctx.home, 'config.json')) && !includeExisting
       && await value(ctx, ['status', '--porcelain', '--untracked-files=all'])) throw new Error('首次启用检测到未提交内容；确认允许闲置自动提交后，用 sync run --include-existing 完成首次启用');
     await save(path.join(ctx.home, 'config.json'), settings);
-    const client = await Client.open(root, settings, abort.signal);
+    const client = await Client.open(root, settings, signal);
     client.state.manager = process.env.INFOHUB_SYNC_MANAGER === 'docker' ? 'docker' : onDemand ? 'on-demand' : 'foreground';
     client.state.log = process.env.INFOHUB_SYNC_LOG || null;
     await save(path.join(ctx.home, 'state.json'), client.state);
-    while (!abort.signal.aborted) {
+    while (!signal.aborted) {
       await client.tick();
       if (onDemand && client.state.manager !== 'docker' && client.idleExit(exitSeconds)) {
         console.log(`${iso()} 本地内容已发布，干净闲置 ${exitSeconds} 秒，退出按需同步`);
         break;
       }
-      if (!abort.signal.aborted) await new Promise(resolve => {
-        const finish = () => { clearTimeout(timer); abort.signal.removeEventListener('abort', finish); resolve(); };
+      if (!signal.aborted) await new Promise(resolve => {
+        const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
         const timer = setTimeout(finish, settings.fetchSeconds * 1000);
-        abort.signal.addEventListener('abort', finish, { once: true });
+        signal.addEventListener('abort', finish, { once: true });
       });
     }
-  } catch (error) { if (!abort.signal.aborted) throw error; }
-  finally {
-    if (release) await release();
-    process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop);
-  }
+  } catch (error) { if (!signal.aborted) throw error; }
+  finally { if (release) await release(); }
 }

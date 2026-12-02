@@ -60,8 +60,11 @@ export async function config(ctx, overrides = {}) {
   settings.shared = await value(ctx, ['config', '--type=bool', '--default=false', '--get', 'infohub.shared']) === 'true';
   return settings;
 }
-async function fingerprint(ctx) {
-  const head = await value(ctx, ['rev-parse', 'HEAD']);
+async function fingerprint(ctx, allowUnborn = false) {
+  const revision = await git(ctx, ['rev-parse', '--verify', '-q', 'HEAD'], { allowFailure: allowUnborn });
+  if (allowUnborn && revision.code === 1) return null;
+  if (revision.code !== 0) throw new Error(`无法读取 HEAD：${revision.stderr.trim()}`);
+  const head = revision.stdout.trim();
   const status = (await git(ctx, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])).stdout;
   const fields = status.split('\0').filter(Boolean), files = [];
   for (let i = 0; i < fields.length; i++) {
@@ -153,8 +156,20 @@ export class Client {
         else if (Date.now() - Date.parse(state.server.checkedAt) > 120000) pending.server = '服务器草稿状态超过 2 分钟未更新';
       }
     } catch (e) { fail('fetch', e); }
-    let fp = await fingerprint(ctx);
+    let fp = await fingerprint(ctx, settings.shared);
     const remote = `${REMOTE_PREFIX}main`;
+    if (!fp) {
+      if (!fetched) return null;
+      const remoteRevision = await git(ctx, ['rev-parse', '--verify', '-q', remote], { allowFailure: true });
+      if (remoteRevision.code === 1) {
+        pending.pull = '共享库尚未初始化，等待发布 main';
+        return null;
+      }
+      if (remoteRevision.code !== 0) throw new Error(`无法读取远端 main：${remoteRevision.stderr.trim()}`);
+      await this.write(() => git(ctx, ['merge', '--ff-only', remote]));
+      state.lastPull = iso();
+      fp = await fingerprint(ctx);
+    }
     if (fetched) {
       if (!await isAncestor(ctx, fp.head, remote)) pending.pull = '本地有未推送提交或已分叉，本轮不快进';
       else if (await value(ctx, ['rev-parse', remote]) !== fp.head) {
