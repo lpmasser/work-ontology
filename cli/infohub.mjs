@@ -195,8 +195,9 @@ async function handleSubscription(root, index, id, subscribed) {
 }
 
 const CAPABILITY_SELF_CHECK_REF = 'ontology/InfoHub文档约定.md#写能力页前的自查';
+const SHARED_CAPABILITY_SELF_CHECK_REF = 'ontology/本体总纲.md#写能力页前的自查';
 
-function printCapabilityCheckHints(vault, targets, team) {
+function printCapabilityCheckHints(vault, targets, reference) {
   if (!targets.length) return;
   const byPath = new Map([...vault.index.objects.values()].map(obj => [obj.path, obj]));
   const capabilities = [...new Set(targets)]
@@ -208,7 +209,7 @@ function printCapabilityCheckHints(vault, targets, team) {
   for (const cap of capabilities) {
     console.log('');
     console.log(`能力页自查提示：${cap.title} — ${cap.path}`);
-    console.log(`  自查清单：${team ? 'ontology/本体总纲.md#写能力页前的自查' : CAPABILITY_SELF_CHECK_REF}`);
+    console.log(`  自查清单：${reference}`);
     const groups = hasDependsOn
       ? searchAround(vault.index, vault.model, { ids: [cap.id], relation: 'depends_on', direction: 'both' }).groups.filter(g => g.total > 0)
       : [];
@@ -225,7 +226,7 @@ function printCapabilityCheckHints(vault, targets, team) {
   }
 }
 
-async function handleCheck({ vault, root }, paths, team) {
+async function handleCheck({ vault, root }, paths, reference) {
   const targets = await checkPaths(root, paths, vault.model);
   const issues = [...(paths.length ? selectIssues(vault.index.issues, targets) : vault.index.issues), ...await annotationIssuesOutsideModel(root, targets, vault.model)];
 
@@ -238,7 +239,7 @@ async function handleCheck({ vault, root }, paths, team) {
     console.log(`共 ${issues.length} 个问题`);
   }
 
-  printCapabilityCheckHints(vault, targets, team);
+  printCapabilityCheckHints(vault, targets, reference);
   return issues.length === 0 ? 0 : 1;
 }
 
@@ -275,8 +276,8 @@ async function checkVaults(entries, paths, config, summaryCli) {
   }
 
   const personal = [...targets.keys()].find(entry => entry.personal);
+  const shared = personal && await realpath(config.root);
   if (personal) {
-    const shared = await realpath(config.root);
     await startSync(shared, true);
     await checkModelCopy(personal.root, await modelCopy(shared));
   }
@@ -284,7 +285,10 @@ async function checkVaults(entries, paths, config, summaryCli) {
   for (const [entry, files] of targets) {
     if (!entry.shared || !personal) await startSync(entry.root, false);
     if (!config.team || entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
-    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files, entry.shared));
+    let reference = CAPABILITY_SELF_CHECK_REF;
+    if (entry.shared) reference = SHARED_CAPABILITY_SELF_CHECK_REF;
+    if (entry.personal) reference = path.join(shared, SHARED_CAPABILITY_SELF_CHECK_REF);
+    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files, reference));
   }
   return exit;
 }
