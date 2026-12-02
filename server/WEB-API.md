@@ -351,6 +351,8 @@ identity 可选，不配置时保留原有系统用户名、主机名及持久�
 
 Web 与同步需使用相同的绝对挂载路径和共享 PID namespace（例如 Web 使用 Compose `pid: service:sync` 加入同步容器），让 PID lease 和 `sync status.running` 有真实含义。独立 namespace 也避免其他服务的 Git 进程因权限不足让本副本保守暂停。共享锁覆盖 Web 的核对版本与原子落盘、同步快进、自动提交；不覆盖不遵守该锁的外部编辑器/Agent。服务器用户副本只由 Web 和配套同步写入；本地 Agent 继续使用各自本地 clone。
 
+网页批注的发布也靠这对容器：Web 把请求写进该副本 `.git/infohub-sync/annotation-outbox/`，持有推送凭据的同步循环下一轮（`fetchSeconds`）发布并把结果写到 `annotation-results/`，所以两边都要能写这个目录（同一 UID），同步没在跑时批注请求会 504 排队。
+
 Web 默认监听 3000；通过反代提供 HTTPS，只在宿主机 loopback 映射应用端口。读写 JSON 请求最长 30 秒；Git 来源读取最长 15 秒、单次输出上限 64 MiB；工作区写锁最多等 5 秒后返回 503。生产新建/修改/冲突测试必须在临时仓库执行，防止闲置自动提交测试内容。
 
 128 使用[独立的部署配置](deploy-128/README.md)。共享库还未同步到含本体模型的 `main` 时，登录、会话和退出照常，工作区接口返回 503 `SOURCE_UNAVAILABLE`。
