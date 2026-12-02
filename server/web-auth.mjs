@@ -9,6 +9,7 @@ export async function hashPassword(password) {
   return `scrypt:${salt}:${key.toString('hex')}`;
 }
 export const validHash = hash => /^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(hash);
+export const validUsername = username => /^[a-zA-Z0-9_-]{1,64}$/.test(username || '');
 
 export class Sessions {
   constructor(users, { ttlSeconds = 86400, secure = true } = {}) {

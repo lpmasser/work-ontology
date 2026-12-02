@@ -338,4 +338,4 @@ Web 与同步需使用相同的绝对挂载路径和共享 PID namespace（例�
 
 Web 默认监听 3000；通过反代提供 HTTPS，只在宿主机 loopback 映射应用端口。读写 JSON 请求最长 30 秒；Git 来源读取最长 15 秒、单次输出上限 64 MiB；工作区写锁最多等 5 秒后返回 503。生产新建/修改/冲突测试必须在临时仓库执行，防止闲置自动提交测试内容。
 
-128 使用[独立的部署配置](deploy-128/README.md)。配置 `tls` 下的 `cert` 和 `key` 时，Web 直接提供 HTTPS。共享库还未同步到含本体模型的 `main` 时，登录、会话和退出照常，工作区接口返回 503 `SOURCE_UNAVAILABLE`。
+128 使用[独立的部署配置](deploy-128/README.md)。共享库还未同步到含本体模型的 `main` 时，登录、会话和退出照常，工作区接口返回 503 `SOURCE_UNAVAILABLE`。

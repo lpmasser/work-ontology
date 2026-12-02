@@ -1,9 +1,6 @@
 {
   "version": 1,
-  "origin": "https://10.100.30.128:8099",
+  "origin": "http://10.100.30.128:8099",
   "staticDir": "/static",
-  "tls": { "cert": "/settings/tls.crt", "key": "/settings/tls.key" },
-  "users": [
-    { "username": "alice", "passwordHash": "scrypt:<salt>:<hash>", "workspace": "/workspaces/alice" }
-  ]
+  "users": []
 }

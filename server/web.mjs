@@ -1,5 +1,4 @@
 import http from 'node:http';
-import https from 'node:https';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -10,7 +9,7 @@ import { queryFind, queryGet, queryAround } from '../core/query.mjs';
 import { inspectMarkdown } from '../core/annotations.mjs';
 import { status } from '../sync/command.mjs';
 import { exists, value } from '../sync/git.mjs';
-import { Sessions, validHash } from './web-auth.mjs';
+import { Sessions, validHash, validUsername } from './web-auth.mjs';
 import { Files, HttpError, etag, contentType, safePath, filePath } from './web-files.mjs';
 import { WorkspaceEvents } from './web-events.mjs';
 import { serveStatic } from './web-static.mjs';
@@ -63,7 +62,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
   if (config.sessionTtlSeconds !== undefined && (!Number.isFinite(config.sessionTtlSeconds) || config.sessionTtlSeconds < 60 || config.sessionTtlSeconds > 604800)) throw new Error('sessionTtlSeconds 必须在 60 到 604800 之间');
   const users = [], roots = new Set(), names = new Set();
   for (const entry of config.users) {
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(entry.username || '') || !validHash(entry.passwordHash) || !path.isAbsolute(entry.workspace || '')) throw new Error('用户需要有效 username、scrypt passwordHash 和绝对 workspace');
+    if (!validUsername(entry.username) || !validHash(entry.passwordHash) || !path.isAbsolute(entry.workspace || '')) throw new Error('用户需要有效 username、scrypt passwordHash 和绝对 workspace');
     const workspace = await realpath(entry.workspace);
     if (names.has(entry.username) || [...roots].some(r => r === workspace || r.startsWith(workspace + path.sep) || workspace.startsWith(r + path.sep))) throw new Error('用户和工作区必须唯一且不能嵌套');
     if (!(await stat(path.join(workspace, '.git'))).isDirectory()) throw new Error('Web 工作区必须是普通 Git clone');
@@ -87,9 +86,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
     }
   } catch (error) { await Promise.all([...workspaces.values()].map(w => w.events.close())); throw error; }
 
-  const tls = config.tls && { cert: await readFile(config.tls.cert), key: await readFile(config.tls.key) };
-  const server = tls ? https.createServer(tls) : http.createServer();
-  server.on('request', async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     try {
