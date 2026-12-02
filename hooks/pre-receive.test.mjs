@@ -233,3 +233,67 @@ test('pre-receive 钩子测试', async (t) => {
     /InfoHub 校验未通过，推送被拒绝；本地运行 infohub check <文件> 查看/
   );
 });
+
+test('main 的目录拦截拒绝新增和修改并允许迁移删除', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'infohub-guard-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+
+  const port = await getFreePort();
+  const message = 'OntoPlato 内容已迁到共享库';
+  const serverProcess = spawn(process.execPath, [path.join(import.meta.dirname, '../server/main.mjs')], {
+    env: {
+      ...process.env, PORT: String(port),
+      INFOHUB_PUSH_PATH_GUARD: JSON.stringify({ prefixes: ['ontomato/', 'other/'], message }),
+    },
+    stdio: 'ignore',
+  });
+  t.after(() => serverProcess.kill());
+  const base = `http://127.0.0.1:${port}`;
+  await waitForServer(base + '/health');
+
+  const bare = path.join(home, 'bare.git'), work = path.join(home, 'work');
+  const git = async (cwd, ...args) => {
+    const result = await runGit(args, cwd);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  await git(home, 'init', '--bare', '--initial-branch=main', bare);
+  await git(home, 'clone', bare, work);
+  await git(work, 'config', 'user.name', 'Test');
+  await git(work, 'config', 'user.email', 'test@example.invalid');
+  await mkdir(path.join(work, 'ontomato'));
+  const original = path.join(work, 'ontomato', 'existing.txt');
+  await writeFile(original, 'existing');
+  await git(work, 'add', '.');
+  await git(work, 'commit', '-m', 'before guard');
+  await git(work, 'push', 'origin', 'main');
+  const start = await git(bare, 'rev-parse', 'main');
+
+  const hook = path.join(bare, 'hooks', 'pre-receive');
+  await copyFile(path.join(import.meta.dirname, 'pre-receive'), hook);
+  await chmod(hook, 0o755);
+  await git(bare, 'config', 'infohub.validateUrl', base + '/validate');
+
+  await writeFile(original, 'changed');
+  await git(work, 'commit', '-am', 'blocked modification');
+  const modification = await runGit(['push', 'origin', 'main'], work);
+  assert.notEqual(modification.status, 0);
+  assert.ok(modification.stderr.includes(message));
+  assert.equal(await git(bare, 'rev-parse', 'main'), start);
+
+  await git(work, 'reset', '--hard', start);
+  await git(work, 'rm', 'ontomato/existing.txt');
+  await git(work, 'commit', '-m', 'allowed removal');
+  await git(work, 'push', 'origin', 'main');
+  const afterRemoval = await git(bare, 'rev-parse', 'main');
+  assert.notEqual(afterRemoval, start);
+
+  await mkdir(path.join(work, 'other'));
+  await writeFile(path.join(work, 'other', 'new.txt'), 'new');
+  await git(work, 'add', '.');
+  await git(work, 'commit', '-m', 'blocked addition');
+  const addition = await runGit(['push', 'origin', 'main'], work);
+  assert.notEqual(addition.status, 0);
+  assert.ok(addition.stderr.includes(message));
+  assert.equal(await git(bare, 'rev-parse', 'main'), afterRemoval);
+});

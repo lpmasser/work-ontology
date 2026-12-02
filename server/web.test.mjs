@@ -14,7 +14,7 @@ import { run } from '../core/process.mjs';
 const origin = 'http://localhost';
 const original = Buffer.from('\uFEFF---\r\n# comment\r\nunknown: "value"\r\nblock: |\r\n  untouched\r\n---\r\n你好 café\r\n');
 const evidence = (scenario, data) => console.log(JSON.stringify({ scenario, ...data }));
-async function fixture(t, twoUsers = false, withStatic = false) {
+async function fixture(t, twoUsers = false, withStatic = false, config = {}) {
   const home = await mkdtemp(path.join(tmpdir(), 'infohub-web-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const remote = path.join(home, 'remote.git'), workspace = path.join(home, 'workspace'), peer = path.join(home, 'peer');
@@ -54,7 +54,7 @@ async function fixture(t, twoUsers = false, withStatic = false) {
     await writeFile(path.join(staticDir, 'assets/app.js'), 'console.log("version one");\n');
     await writeFile(path.join(staticDir, 'assets/app.css'), 'body { color: blue; }\n');
   }
-  const app = await createWebServer({ version: 1, origin, users, ...(staticDir ? { staticDir } : {}) }, { eventIntervalMs: 100 });
+  const app = await createWebServer({ version: 1, origin, users, ...(staticDir ? { staticDir } : {}), ...config }, { eventIntervalMs: 100 });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => app.close());
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -64,6 +64,25 @@ async function fixture(t, twoUsers = false, withStatic = false) {
   const request = (url, options = {}) => fetch(base + url, { ...options, headers: { Cookie: cookie, Origin: origin, ...options.headers } });
   return { home, remote, workspace, peer, client, app, base, cookie, request, staticDir };
 }
+test('仅已登录的个人网页把不存在的对象链接跳转到配置站点', async t => {
+  const objectRedirectOrigin = 'http://example.invalid:8099';
+  const f = await fixture(t, false, true, { objectRedirectOrigin });
+  const options = { redirect: 'manual' };
+  const missing = '/o/project-404';
+
+  const anonymous = await fetch(f.base + missing, options);
+  assert.equal(anonymous.status, 200);
+  assert.equal(anonymous.headers.get('location'), null);
+
+  const existing = await f.request('/o/project-1', options);
+  assert.equal(existing.status, 200);
+  assert.equal(existing.headers.get('location'), null);
+
+  const redirected = await f.request(missing, options);
+  assert.equal(redirected.status, 302);
+  assert.equal(redirected.headers.get('location'), objectRedirectOrigin + missing);
+});
+
 const fileURL = name => `/api/file?source=workspace&path=${encodeURIComponent(name)}`;
 
 test('HTTP versions protect raw bytes, concurrent writes, delete/move/create, and read-only snapshots', async t => {

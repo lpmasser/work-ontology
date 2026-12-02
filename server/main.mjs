@@ -7,6 +7,13 @@ import path from 'node:path';
 import { validateTree } from '../core/validation.mjs';
 
 const port = process.env.PORT;
+const pathGuard = process.env.INFOHUB_PUSH_PATH_GUARD ? JSON.parse(process.env.INFOHUB_PUSH_PATH_GUARD) : null;
+if (pathGuard && (!Array.isArray(pathGuard.prefixes) || !pathGuard.prefixes.every(prefix =>
+  typeof prefix === 'string' && prefix.endsWith('/') &&
+  !/["\\\x00-\x1f\x7f]/.test(prefix) && prefix.slice(0, -1).split('/').every(part => part && part !== '.' && part !== '..')) ||
+  typeof pathGuard.message !== 'string' || !pathGuard.message.trim())) {
+  throw new Error('INFOHUB_PUSH_PATH_GUARD 需要目录前缀列表 prefixes 和非空提示 message');
+}
 if (!port) {
   console.error('环境变量 PORT 未设置');
   process.exit(1);
@@ -41,9 +48,18 @@ const server = http.createServer(async (req, res) => {
         .split('\n')
         .filter(Boolean);
 
-      const issues = await validateTree(tempDir, changedPaths);
+      const writtenPaths = pathGuard?.prefixes.length
+        ? (await readFile(path.join(tempDir, '.infohub-written'), 'utf8')).split('\n')
+        : [];
+      // Git quotes paths containing control characters even with core.quotepath=off.
+      const blockedPath = writtenPaths.find(file => pathGuard.prefixes.some(prefix =>
+        file.startsWith(prefix) || file.startsWith('"' + prefix)));
+      const issues = blockedPath ? [] : await validateTree(tempDir, changedPaths);
 
-      if (issues.length === 0) {
+      if (blockedPath) {
+        status = 422;
+        body = pathGuard.message;
+      } else if (issues.length === 0) {
         status = 200;
         body = '无问题';
       } else {

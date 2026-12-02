@@ -20,12 +20,14 @@ while read -r old new ref; do
   fi
 
   if [ -z "$(echo "$old" | tr -d '0')" ]; then
-    file_list=$(git -c core.quotepath=off ls-tree -r --name-only "$new")
+    file_list=$(git -c core.quotepath=off ls-tree -r --name-only "$new") || exit 1
+    written_list=$file_list
   else
-    file_list=$(git -c core.quotepath=off diff --name-only "$old" "$new")
+    file_list=$(git -c core.quotepath=off diff --name-only "$old" "$new") || exit 1
+    written_list=$(git -c core.quotepath=off diff --no-renames --diff-filter=AMT --name-only "$old" "$new") || exit 1
   fi
 
-  if ! resp=$(git archive --format=tar --add-virtual-file=".infohub-changed:$file_list" "$new" | curl -sS --fail-with-body --data-binary @- -H 'Content-Type: application/x-tar' "$url" 2>&1); then
+  if ! resp=$(git archive --format=tar --add-virtual-file=".infohub-changed:$file_list" --add-virtual-file=".infohub-written:$written_list" "$new" | curl -sS --fail-with-body --data-binary @- -H 'Content-Type: application/x-tar' "$url" 2>&1); then
     echo "$resp" >&2
     echo "InfoHub 校验未通过，推送被拒绝；本地运行 infohub check <文件> 查看" >&2
     exit 1
