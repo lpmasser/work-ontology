@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { executable } from '../core/runtime.mjs';
 import { sha256, REMOTE_PREFIX, gitBusy } from '../sync/git.mjs';
 import { withWorkspaceLock } from '../sync/workspace-lock.mjs';
+import { ANNOTATION_DIR } from '../core/annotations.mjs';
 
 const exec = promisify(execFile);
 export class HttpError extends Error {
@@ -133,6 +134,26 @@ export class Files {
       if (file.size <= maxSize) size += file.size;
     }
     if (batch.length) yield* await this.readBatch(batch, maxSize);
+  }
+  // Annotation files sit in a hidden directory the file API never exposes; only this reads them.
+  async annotationFiles(selected) {
+    if (selected.commit) {
+      const output = await gitBytes(this.root, ['ls-tree', '-z', '-l', selected.commit, '--', `${ANNOTATION_DIR}/`]);
+      const entries = output.toString('utf8').split('\0').filter(Boolean).flatMap(record => {
+        const tab = record.indexOf('\t'), [mode, type, oid, size] = record.slice(0, tab).trim().split(/\s+/);
+        return type === 'blob' && mode === '100644' ? [{ path: record.slice(tab + 1), oid, size: Number(size) }] : [];
+      });
+      return (await this.readBatch(entries, 1024 * 1024)).filter(file => file.bytes).map(file => ({ path: file.path, text: file.bytes.toString('utf8') }));
+    }
+    const dir = path.join(this.root, ...ANNOTATION_DIR.split('/'));
+    let names;
+    try { names = await readdir(dir); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    const files = [];
+    for (const name of names.filter(name => !name.startsWith('.'))) {
+      try { files.push({ path: `${ANNOTATION_DIR}/${name}`, text: await readFile(path.join(dir, name), 'utf8') }); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    return files;
   }
   async read(selected, relative) {
     filePath(relative);

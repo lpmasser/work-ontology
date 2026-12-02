@@ -22,14 +22,15 @@ function byUpdated(a, b) {
     || a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id);
 }
 
-export function buildOverview(index, now = new Date(), { webUsers = [], webUrl } = {}) {
+export function buildOverview(index, now = new Date(), { webUrl } = {}) {
   const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY_MS;
   const objects = [...index.objects.values()].map(object => withObjectUrl(object, webUrl));
-  const userAuthors = new Set(webUsers), agentAnnotations = new Map();
+  // Annotations written by people on the web never block work; those by Agents or sources do.
+  const agentAnnotations = new Map();
   for (const annotation of index.annotations || []) {
-    if (userAuthors.has(annotation.author)) continue;
-    if (!agentAnnotations.has(annotation.path)) agentAnnotations.set(annotation.path, []);
-    agentAnnotations.get(annotation.path).push(annotation);
+    if (annotation.via === 'web' || !annotation.docPath) continue;
+    if (!agentAnnotations.has(annotation.docPath)) agentAnnotations.set(annotation.docPath, []);
+    agentAnnotations.get(annotation.docPath).push(annotation);
   }
   const projects = new Map(objects.filter(object => object.type === 'project')
     .map(project => [project.id, { id: project.id, title: project.title, ongoingCount: 0, deliveredCount: 0, work: [] }]));

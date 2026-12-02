@@ -7,8 +7,3 @@ export function normalizeWebUrl(value) {
 export const objectUrl = (webUrl, id) => webUrl ? `${normalizeWebUrl(webUrl)}/o/${encodeURIComponent(id)}` : undefined;
 export const withObjectUrl = (object, webUrl) => webUrl ? { ...object, url: objectUrl(webUrl, object.id) } : object;
 export const objectLocation = object => `${object.path}${object.url ? ` — ${object.url}` : ''}`;
-export function webUsers(config = {}) {
-  const users = config.webUser === undefined ? [] : Array.isArray(config.webUser) ? config.webUser : [config.webUser];
-  if (users.some(user => typeof user !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(user))) throw new Error('webUser 必须是网页用户名或用户名数组');
-  return users;
-}

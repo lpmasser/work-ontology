@@ -1,6 +1,6 @@
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { inspectMarkdown } from './annotations.mjs';
+import { inspectMarkdown, readAnnotationDir, displayText, locate } from './annotations.mjs';
 import { validateModel, buildIndex } from './engine.js';
 
 async function collectMarkdownFiles(dir) {
@@ -57,19 +57,34 @@ export async function loadVault(root, { modelText } = {}) {
     if (dir) allFiles.push(...await collectMarkdownFiles(dir));
   }
 
-  const notes = [], annotations = [], documentIssues = [];
+  const notes = [], texts = new Map(), documentIssues = [];
 
   for (const filePath of allFiles) {
     const relPath = path.relative(root, filePath).split(path.sep).join('/');
     const text = await readFile(filePath, 'utf8');
     const parsed = inspectMarkdown(text, relPath);
-    annotations.push(...parsed.annotations); documentIssues.push(...parsed.issues);
+    texts.set(relPath, text); documentIssues.push(...parsed.issues);
     if (parsed.frontmatter !== null) notes.push({ path: relPath, frontmatter: parsed.frontmatter, body: parsed.body });
   }
 
   const index = buildIndex(notes, model);
   index.issues.push(...documentIssues);
-  index.annotations = annotations;
+  const stored = await readAnnotationDir(root);
+  index.issues.push(...stored.issues);
+  index.annotations = await Promise.all(stored.annotations.map(async annotation => {
+    const object = index.objects.get(annotation.target);
+    const docPath = object ? object.path : annotation.target;
+    let text = texts.get(docPath);
+    if (text === undefined) {
+      text = await readFile(path.join(root, ...docPath.split('/')), 'utf8').catch(error => {
+        if (error.code === 'ENOENT' || error.code === 'EISDIR' || error.code === 'ENOTDIR') return null;
+        throw error;
+      });
+    }
+    // A vanished target is reported to the owner, never rejected: renames must not be blocked.
+    if (text === null) return { ...annotation, docPath: null, objectId: null, state: 'no-target', anchor: null };
+    return { ...annotation, docPath, objectId: object?.id ?? null, ...locate(displayText(text), annotation) };
+  }));
 
   return { model, index, notes };
 }

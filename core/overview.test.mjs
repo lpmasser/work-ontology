@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAnnotations } from './annotations.mjs';
 import { buildOverview } from './overview.mjs';
 
 const now = new Date(2026, 9, 26, 23, 30);
@@ -13,10 +12,11 @@ function work(id, frontmatter = {}) {
 function requirement(id, frontmatter = {}) {
   return object(id, 'requirement', { project_id: 'p', status: '待澄清', ...frontmatter });
 }
-function overview(objects, issues = [], annotations = [], webUsers = []) {
-  return buildOverview({ objects: new Map(objects.map(item => [item.id, item])), issues, annotations }, now, { webUsers });
+function overview(objects, issues = [], annotations = []) {
+  return buildOverview({ objects: new Map(objects.map(item => [item.id, item])), issues, annotations }, now);
 }
-const annotation = (id, content, author = 'agent') => ({ path: `${id}.md`, content, author });
+// Written on the web (by a person) or not (by an Agent or source).
+const annotation = (id, content, via = null) => ({ docPath: `${id}.md`, content, author: via ? 'alice' : 'agent', via });
 
 test('action items prioritize Agent work annotations, then pending requirements and stale work', () => {
   const result = overview([
@@ -33,8 +33,8 @@ test('action items prioritize Agent work annotations, then pending requirements 
     work('cancelled', { progress: '已取消', updated: '2026-01-01' }),
     work('done', { progress: '已交付', updated: '2026-01-01' }),
   ], [], [annotation('overlap', '等待外部决定'), annotation('annotated-capability', '接口有问题'),
-    annotation('done-annotated', '尚待现场验证'), annotation('user-only', '给 Agent 的话', 'alice'),
-    annotation('mixed', '用户不进 reason', 'bob'), annotation('mixed', 'Agent 报告的问题')], ['alice', 'bob']);
+    annotation('done-annotated', '尚待现场验证'), annotation('user-only', '给 Agent 的话', 'web'),
+    annotation('mixed', '用户不进 reason', 'web'), annotation('mixed', 'Agent 报告的问题')]);
   assert.equal(result.version, 3);
   assert.deepEqual(result.needsAction.map(item => [item.object.id, item.category]), [
     ['overlap', '卡住了'], ['done-annotated', '卡住了'], ['mixed', '卡住了'],
@@ -66,7 +66,7 @@ test('archived objects never need action, whatever their annotations or progress
   archivedWork.path = '工作/archive/archived-work.md';
   const archivedRequirement = requirement('archived-requirement', { updated: '2026-01-01' });
   archivedRequirement.path = '需求/archive/archived-requirement.md';
-  const annotations = parseAnnotations('<!-- 批注 2026-10-25 agent：旧批注 -->', { path: archivedWork.path }).annotations;
+  const annotations = [{ docPath: archivedWork.path, content: '旧批注', author: 'agent', via: null }];
   const result = overview([archivedWork, archivedRequirement, work('live-stale', { updated: '2026-10-01' })], [], annotations);
   assert.deepEqual(result.needsAction.map(item => item.object.id), ['live-stale']);
 });
@@ -110,7 +110,7 @@ test('user-only annotations do not suppress other action rules and old metadata 
   const result = overview([
     requirement('user-decision'), work('user-stale', { updated: '2026-01-01' }),
     work('old-field', { attention: 'obsolete' }),
-  ], [], [annotation('user-decision', 'note', 'alice'), annotation('user-stale', 'note', 'alice')], ['alice']);
+  ], [], [annotation('user-decision', 'note', 'web'), annotation('user-stale', 'note', 'web')]);
   assert.deepEqual(result.needsAction.map(item => [item.object.id, item.category]), [['user-decision', '等我拍板'], ['user-stale', '停滞']]);
 });
 

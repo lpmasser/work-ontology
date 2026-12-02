@@ -9,7 +9,7 @@ import { npm } from './npm.mjs';
 import { installCommand } from './install-command.mjs';
 import { retireSyncService } from './retire-sync-service.mjs';
 import { retireWorkbench } from './retire-workbench.mjs';
-import { normalizeWebUrl, webUsers } from '../core/links.mjs';
+import { normalizeWebUrl } from '../core/links.mjs';
 import { git, ensureInfoHub } from './install-source.mjs';
 import { writeResident, TEAM_SOURCE } from '../core/resident.mjs';
 import { REMOTE_PREFIX } from '../sync/git.mjs';
@@ -28,14 +28,12 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--team') { options.team = true; continue; }
     if (argv[i] === '--model-publisher') { options.modelPublisher = true; continue; }
-    const key = { '--root': 'root', '--personal-root': 'personalRoot', '--personal-web-url': 'personalWebUrl', '--personal-web-user': 'personalWebUser', '--infohub-url': 'infohubUrl', '--web-url': 'webUrl', '--web-user': 'webUser' }[argv[i]];
+    const key = { '--root': 'root', '--personal-root': 'personalRoot', '--personal-web-url': 'personalWebUrl', '--infohub-url': 'infohubUrl', '--web-url': 'webUrl' }[argv[i]];
     if (key && argv[i + 1] && !argv[i + 1].startsWith('--')) options[key] = argv[++i];
-    else throw new Error(`未知选项或缺少值：${argv[i]}。用法：node scripts/install.mjs [--root <目录>] [--infohub-url <SSH地址>] [--web-url <网页地址>] [--web-user <网页用户名>] [--team [--personal-root <目录>] [--model-publisher]]`);
+    else throw new Error(`未知选项或缺少值：${argv[i]}。用法：node scripts/install.mjs [--root <目录>] [--infohub-url <SSH地址>] [--web-url <网页地址>] [--team [--personal-root <目录>] [--model-publisher]]`);
   }
   if (options.webUrl !== undefined) options.webUrl = normalizeWebUrl(options.webUrl);
   if (options.personalWebUrl !== undefined) options.personalWebUrl = normalizeWebUrl(options.personalWebUrl);
-  if (options.personalWebUser !== undefined) webUsers({ webUser: options.personalWebUser });
-  if (options.webUser !== undefined) webUsers({ webUser: options.webUser });
   return options;
 }
 
@@ -137,13 +135,10 @@ export async function installCli(rootArg, userHome = homedir(), repository, web 
   const runtime = { node: command.node, git: command.git, cli: path.join(repoRoot, 'cli', 'infohub.mjs') };
   const sameMode = Boolean(prior.team) === Boolean(web.team);
   const webUrl = normalizeWebUrl(web.webUrl ?? (sameMode ? prior.webUrl : undefined));
-  const webUser = web.webUser ?? (sameMode ? prior.webUser : undefined);
-  webUsers({ webUser });
-  const configData = { root, runtime, repository: repository || prior.repository, webUrl, webUser };
+  const configData = { root, runtime, repository: repository || prior.repository, webUrl };
   if (web.team) Object.assign(configData, {
     team: true, personalRoot: web.personalRoot, modelPublisher: web.modelPublisher,
     personalWebUrl: web.personalWebUrl ?? (prior.team ? prior.personalWebUrl : prior.webUrl),
-    personalWebUser: web.personalWebUser ?? (prior.team ? prior.personalWebUser : prior.webUser),
   });
   await writeFile(configFile, JSON.stringify(configData, null, 2) + '\n', 'utf8');
   console.log(`已更新配置: ${configFile}`);

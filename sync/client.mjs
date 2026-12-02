@@ -5,6 +5,7 @@ import path from 'node:path';
 import { git, value, json, save, sha256, iso, gitBusy, isAncestor, DRAFT_PREFIX, REMOTE_PREFIX } from './git.mjs';
 import { validateCommit } from './validate.mjs';
 import { withWorkspaceLock } from './workspace-lock.mjs';
+import { publishPending } from './annotation-publish.mjs';
 
 export const defaults = { fetchSeconds: 5, draftSeconds: 180, idleSeconds: 1800 };
 export async function context(root, signal) {
@@ -200,6 +201,8 @@ export class Client {
     this.published = false;
     const fail = (name, error) => { if (!ctx.signal?.aborted) pending[name] = error.message || String(error); };
     try {
+      // Before refresh, so the published annotation is fast-forwarded in this same tick.
+      try { await publishPending(ctx, id); } catch (e) { if (ctx.signal?.aborted) throw e; fail('annotations', e); }
       const refreshed = await this.refresh();
       if (!refreshed) return;
       const { fp, fetched, remote } = refreshed;

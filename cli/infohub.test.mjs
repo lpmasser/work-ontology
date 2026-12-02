@@ -6,6 +6,13 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { main } from './infohub.mjs';
+import { serializeAnnotation, annotationPath } from '../core/annotations.mjs';
+
+async function writeAnnotation(root, id, fields) {
+  const file = path.join(root, annotationPath(id));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, serializeAnnotation({ author: 'agent', created: '2026-11-09T00:00:00Z', ...fields }));
+}
 
 // 这些用例自己决定用哪个 codexhost。先清掉调用方 shell 里的入口，否则 brief/check
 // 会带着真实 CLI 拉起分离的活动循环；CLI 路径显式置空（而不是删掉），
@@ -121,12 +128,13 @@ async function createFixture() {
     'utf8'
   );
 
-  // 能力正文上的批注供 brief 提示，非工作对象不进 overview 的卡住了。
+  // 能力上的批注供 brief 提示，非工作对象不进 overview 的卡住了。
   await writeFile(
     path.join(root, 'docs', 'cap1.md'),
-    '---\nontology_id: "cap-1"\nontology_type: "capability"\ntitle: "核心计算能力"\nproject_id: "project-1"\n---\n# 核心计算能力正文\n<!-- 批注 2026-11-09 agent：注意内存泄露 -->\n',
+    '---\nontology_id: "cap-1"\nontology_type: "capability"\ntitle: "核心计算能力"\nproject_id: "project-1"\n---\n# 核心计算能力正文\n',
     'utf8'
   );
+  await writeAnnotation(root, '2026-11-09-0000cap1', { target: 'cap-1', content: '注意内存泄露' });
 
   // 规范 1 (直接属于项目 1)
   await writeFile(
@@ -518,7 +526,8 @@ test('check resolves cwd-relative and absolute paths and rejects missing, outsid
     assert.ok(result.stderr);
     assert.ok(!result.stdout.includes('无问题'));
   }
-  assert.equal((await runCli(['--root', root, 'check', path.join(root, 'outside.md')])).code, 0);
+  const outside = await runCli(['--root', root, 'check', path.join(root, 'outside.md')]);
+  assert.equal(outside.code, 1); assert.match(outside.stderr, /不在模型目录里/);
   const model = await runCli(['--root', root, 'check', path.join(root, 'ontology/ontology.json')]);
   assert.equal(model.code, 1);
   assert.match(model.stdout, /docs\/bad.md/);
@@ -553,14 +562,13 @@ test('subprocess flushes large UTF-8 JSON to a pipe before exit', async t => {
   assert.equal(result.projects.find(o => o.id === 'large').title, title);
 });
 
-test('configured links cover CLI text/JSON and brief annotations; webUser excludes only user notes from blocked work', async t => {
+test('configured links cover CLI text/JSON and brief annotations; only non-web annotations block work', async t => {
   const root = await createFixture(), home = await mkdtemp(path.join(tmpdir(), 'links-home-'));
   t.after(() => Promise.all([root, home].map(p => rm(p, { recursive: true, force: true }))));
   await mkdir(path.join(home, '.config/infohub'), { recursive: true });
-  await writeFile(path.join(home, '.config/infohub/config.json'), JSON.stringify({ root, webUrl: 'https://infohub.example.test/', webUser: ['alice', 'bob'] }));
-  const workFile = path.join(root, 'docs/work1.md');
-  const original = await (await import('node:fs/promises')).readFile(workFile, 'utf8');
-  await writeFile(workFile, original + '\n<!-- 批注 2026-11-09 alice：给 Agent -->\n<!-- 批注 2026-11-09 bob: 另一个用户 -->\n');
+  await writeFile(path.join(home, '.config/infohub/config.json'), JSON.stringify({ root, webUrl: 'https://infohub.example.test/' }));
+  await writeAnnotation(root, '2026-11-09-00000001', { target: 'work-1', author: 'alice', via: 'web', content: '给 Agent' });
+  await writeAnnotation(root, '2026-11-09-00000002', { target: 'work-1', author: 'bob', via: 'web', content: '另一个用户' });
   for (const args of [['find', '--type', 'project'], ['get', 'project-1'], ['around', 'work-1']]) {
     const result = await runCli(args, home); assert.equal(result.code, 0); assert.match(result.stdout, /https:\/\/infohub.example.test\/o\/project-1/);
     const snapshot = JSON.parse((await runCli([...args, '--json'], home)).stdout);
@@ -572,14 +580,43 @@ test('configured links cover CLI text/JSON and brief annotations; webUser exclud
   assert.match(brief.stdout, /核心计算能力：1 条批注/);
   let overview = JSON.parse((await runCli(['overview'], home)).stdout);
   assert.ok(!overview.needsAction.some(item => item.category === '卡住了'));
-  await writeFile(workFile, original + '\n<!-- 批注 2026-11-09 alice：给 Agent -->\n<!-- 批注 2026-11-09 GPT-6.1 Sol：请用户拍板 -->\n');
+  await writeAnnotation(root, '2026-11-09-00000003', { target: 'work-1', author: 'GPT-6.1 Sol', content: '请用户拍板' });
   overview = JSON.parse((await runCli(['overview'], home)).stdout);
   assert.equal(overview.needsAction[0].category, '卡住了'); assert.equal(overview.needsAction[0].reason, '请用户拍板');
   assert.equal(overview.needsAction[0].object.url, 'https://infohub.example.test/o/work-1');
   assert.equal(overview.references['work-1'].url, 'https://infohub.example.test/o/work-1');
-  const outside = path.join(root, 'outside.md');
-  await writeFile(outside, '<!-- 批注 2026-02-30 agent：bad -->\n');
-  const checked = await runCli(['check', outside], home); assert.equal(checked.code, 1); assert.match(checked.stdout, /第 1 行批注格式错误.*日期/);
+  const broken = path.join(root, annotationPath('2026-11-09-00000004'));
+  await writeFile(broken, '---\ntarget: work-1\nauthor: agent\ncreated: 2026-02-30\n---\nbad\n');
+  const checked = await runCli(['check', broken], home); assert.equal(checked.code, 1); assert.match(checked.stdout, /批注文件无效.*created/);
+});
+
+test('an Agent writes, finds and deletes annotations outside the document, which stays untouched', async t => {
+  const root = await createFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const doc = path.join(root, 'docs/work1.md'), original = await readFile(doc, 'utf8');
+  const missing = await runCli(['--root', root, 'annotate', 'work-1', '--author', 'agent', '--quote', '不存在的句子', '内容']);
+  assert.equal(missing.code, 1); assert.match(missing.stderr, /找不到/);
+  const anonymous = await runCli(['--root', root, 'annotate', 'work-1', '内容']);
+  assert.equal(anonymous.code, 1); assert.match(anonymous.stderr, /--author/);
+  const quote = original.split('\n').find(line => line.startsWith('#'));
+  const written = await runCli(['--root', root, 'annotate', 'docs/work1.md', '--author', '某线主控', '--quote', quote, '这里与现实不符']);
+  assert.equal(written.code, 0, written.stderr);
+  const id = written.stdout.match(/已写批注 (\S+):/)[1];
+  assert.equal(await readFile(doc, 'utf8'), original);
+  const file = await readFile(path.join(root, annotationPath(id)), 'utf8');
+  assert.match(file, /target: work-1/); assert.doesNotMatch(file, /via:/);
+
+  const listed = await runCli(['--root', root, 'annotations', 'project-1']);
+  assert.match(listed.stdout, new RegExp(`${id}  某线主控 .*「${quote}」`)); assert.match(listed.stdout, /这里与现实不符/);
+  assert.match((await runCli(['--root', root, 'get', 'work-1'])).stdout, /批注 \(1\):[\s\S]*这里与现实不符/);
+  assert.match((await runCli(['--root', root, 'around', 'work-1'])).stdout, /起点上的批注 \(1\)/);
+  const reminded = await runCli(['--root', root, 'check', doc]);
+  assert.equal(reminded.code, 0); assert.match(reminded.stdout, /还有 1 条批注待处理[\s\S]*这里与现实不符/);
+
+  await writeFile(doc, original.replace(quote, '# 改过的标题'));
+  assert.match((await runCli(['--root', root, 'annotations', 'work-1'])).stdout, /原文已找不到/);
+  assert.equal((await runCli(['--root', root, 'annotations', 'delete', id])).code, 0);
+  assert.equal((await runCli(['--root', root, 'annotations', 'work-1'])).stdout, '没有批注');
 });
 
 const OWNER = 'codex://threads/11111111-1111-1111-1111-111111111111';
@@ -703,7 +740,7 @@ test('check prints self-check hint and adjacent capabilities only for capability
   assert.ok(nonCap.stdout.includes('无问题'));
   assert.ok(!nonCap.stdout.includes('写能力页前的自查'));
 
-  await writeFile(path.join(root, 'docs', 'cap-b.md'), '---\nontology_id: "cap-b"\nontology_type: "capability"\ntitle: "核心能力"\nproject_id: "proj-1"\ndepends_on:\n  - "cap-a"\n---\n<!-- 批注 2026-02-30 agent：坏日期 -->\n', 'utf8');
+  await writeFile(path.join(root, 'docs', 'cap-b.md'), '---\nontology_id: "cap-b"\nontology_type: "capability"\ntitle: "核心能力"\nproject_id: "proj-1"\ndepends_on:\n  - "cap-a"\n  - "cap-missing"\n---\n', 'utf8');
   const capBroken = await runCli(['--root', root, 'check', path.join(root, 'docs', 'cap-b.md')]);
   assert.equal(capBroken.code, 1);
   assert.ok(capBroken.stdout.includes('共 1 个问题'));

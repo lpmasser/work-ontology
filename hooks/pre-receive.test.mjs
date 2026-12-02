@@ -203,14 +203,16 @@ test('pre-receive 钩子测试', async (t) => {
   assert.equal(pushTxt.status, 0);
   assert.equal(requestCount, countBeforeTxt + 1);
 
-  // 批注协议也由真实 pre-receive -> validator 链路拒收，且 main 不前进。
+  // 隐藏目录里的批注文件也经真实 pre-receive -> validator 链路校验，坏的被拒且 main 不前进。
   const headBeforeAnnotation = await runGit(['rev-parse', 'main'], bareRepo);
-  await writeFile(path.join(workRepo, 'plain.md'), '<!-- 批注 2026-02-30 agent：无效日期 -->\n');
+  const annotation = path.join(workRepo, '.infohub', '批注', '2026-12-02-00000001.md');
+  await mkdir(path.dirname(annotation), { recursive: true });
+  await writeFile(annotation, '---\ntarget: plain.md\nauthor: agent\ncreated: 2026-02-30\n---\n无效时间\n');
   await runGit(['add', '.'], workRepo); await runGit(['commit', '-m', 'invalid annotation'], workRepo);
   const badAnnotation = await runGit(['push', 'origin', 'main'], workRepo);
-  assert.notEqual(badAnnotation.status, 0); assert.match(badAnnotation.stderr, /批注格式错误.*日期/);
+  assert.notEqual(badAnnotation.status, 0); assert.match(badAnnotation.stderr, /批注文件无效.*created/);
   assert.equal((await runGit(['rev-parse', 'main'], bareRepo)).stdout, headBeforeAnnotation.stdout);
-  await writeFile(path.join(workRepo, 'plain.md'), '<!-- 批注 2024-02-29 agent：合法闰日 -->\n');
+  await writeFile(annotation, '---\ntarget: plain.md\nauthor: agent\ncreated: 2026-12-02T00:00:00Z\n---\n合法批注\n');
   await runGit(['add', '.'], workRepo); await runGit(['commit', '-m', 'correct annotation'], workRepo);
   assert.equal((await runGit(['push', 'origin', 'main'], workRepo)).status, 0);
 

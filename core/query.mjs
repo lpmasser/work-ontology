@@ -1,6 +1,8 @@
 import { searchAround } from './engine.js';
 import { withObjectUrl } from './links.mjs';
 
+export const documentAnnotations = (index, docPath) => index.annotations.filter(annotation => annotation.docPath === docPath);
+
 export function resolveObjectId(index, target) {
   target = target.replaceAll('\\', '/');
   if (target.endsWith('.md')) return [...index.objects.values()].find(o => o.path === target)?.id ?? null;
@@ -60,7 +62,8 @@ export function queryGet(vault, target, { webUrl } = {}) {
   if (!target) throw new Error('get 命令缺少 ID 或路径参数');
   const id = resolveObjectId(vault.index, target);
   if (!id) throw new Error(`找不到对象: ${target}`);
-  return { version: 1, object: withObjectUrl(vault.index.objects.get(id), webUrl), issues: vault.index.issues };
+  const object = vault.index.objects.get(id);
+  return { version: 1, object: withObjectUrl(object, webUrl), annotations: documentAnnotations(vault.index, object.path), issues: vault.index.issues };
 }
 
 export function queryAround(vault, args, { webUrl } = {}) {
@@ -93,14 +96,15 @@ export function queryAroundVaults(vaults, args) {
     if (!idsByVault.has(entry)) idsByVault.set(entry, []);
     idsByVault.get(entry).push(resolveObjectId(entry.vault.index, target));
   }
-  const from = [], groups = [], issues = [];
+  const from = [], groups = [], issues = [], annotations = [];
   for (const [{ vault, webUrl }, ids] of idsByVault) {
     const result = searchAround(vault.index, vault.model, { ids, relation, direction, includeArchived });
     from.push(...result.from.map(object => withObjectUrl(object, webUrl)));
+    annotations.push(...result.from.flatMap(object => documentAnnotations(vault.index, object.path)));
     groups.push(...result.groups.map(group => ({ ...group, objects: group.objects.map(object => withObjectUrl(object, webUrl)) })));
     issues.push(...result.issues);
   }
-  return { version: 1, from, groups, issues };
+  return { version: 1, from, annotations, groups, issues };
 }
 
 export function objectVault(vaults, target) {

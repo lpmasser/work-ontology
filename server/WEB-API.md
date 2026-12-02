@@ -170,7 +170,7 @@
 - 作者取当前登录账号，`via` 固定为 `web`，时间由服务端定。
 - 批注不改正文，也不经过 `/api/file` 的版本条件。服务端把请求交给该用户副本的后台同步，由它在远端 `main` 上生成只增加这一个批注文件的提交，跑与推送校验相同的检查后推送；推送成功才返回。
 
-成功 201：`{"version":1,"annotation":{…同 GET 的一项…},"commit":"<main 上的提交>"}`，`state` 按发布时 `main` 上的那一版文档计算。之后几秒内副本快进，收到 `annotations` 事件后再读 GET 即可。
+成功 201：`{"version":1,"annotation":{…同 GET 的一项…},"commit":"<main 上的提交>"}`，`state` 按该用户工作区里那一版文档计算（选中的是还没保存的文字时为 `missing`，前端照常用自己的选区位置显示）。之后几秒内副本快进，收到 `annotations` 事件后再读 GET 即可。
 
 失败：400 `INVALID_ANNOTATION`；403 `READ_ONLY_SOURCE`；404 `FILE_NOT_FOUND`（文档在工作区不存在）；422 `ANNOTATION_REJECTED`（推送校验或权限拒绝，`message` 为原因）；503 `PUBLISH_FAILED`（网络等暂时失败，可重试）；504 `PUBLISH_PENDING`（30 秒内同步还没处理完，请求仍在排队，稍后收到 `annotations` 事件时会出现，不要重复提交）。
 

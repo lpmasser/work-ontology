@@ -2,6 +2,7 @@ import { watch } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { status } from '../sync/command.mjs';
 import { etag } from './web-files.mjs';
+import { ANNOTATION_DIR } from '../core/annotations.mjs';
 
 export class WorkspaceEvents {
   constructor(files, sessions, intervalMs = 30000) {
@@ -14,7 +15,10 @@ export class WorkspaceEvents {
       this.watcher = watch(this.files.root, { recursive: true }, (_event, filename) => {
         const name = filename?.toString().replaceAll('\\', '/');
         if (name?.split('/').some(part => part.startsWith('.'))) {
-          if (name.startsWith('.git/infohub-sync/')) {
+          if (name.startsWith(`${ANNOTATION_DIR}/`) || name === ANNOTATION_DIR) {
+            clearTimeout(this.annotationDebounce);
+            this.annotationDebounce = setTimeout(() => this.scanAnnotations().catch(() => {}), 75);
+          } else if (name.startsWith('.git/infohub-sync/')) {
             clearTimeout(this.statusDebounce);
             this.statusDebounce = setTimeout(() => this.refreshStatus().catch(() => {}), 75);
           }
@@ -69,8 +73,15 @@ export class WorkspaceEvents {
     })().finally(() => { this.scanning = null; });
     return this.scanning;
   }
+  // Annotation files are hidden from the file events; one coarse event tells pages to re-read.
+  async scanAnnotations() {
+    const signature = JSON.stringify((await this.files.annotationFiles({ source: 'workspace', commit: null })).map(file => [file.path, file.text]));
+    if (this.annotationSignature !== undefined && signature !== this.annotationSignature) this.emit('annotations', { source: 'workspace' });
+    this.annotationSignature = signature;
+  }
   async runScan() {
     try {
+      await this.scanAnnotations();
       const versions = new Map(), stats = new Map();
       for (const file of await this.files.workspaceStats()) {
         try {
@@ -92,7 +103,7 @@ export class WorkspaceEvents {
   }
   async close() {
     this.closed = true;
-    clearTimeout(this.debounce); clearTimeout(this.statusDebounce);
+    clearTimeout(this.debounce); clearTimeout(this.statusDebounce); clearTimeout(this.annotationDebounce);
     clearInterval(this.timer); clearInterval(this.statusTimer); clearInterval(this.heartbeat); this.watcher?.close();
     for (const res of this.clients.keys()) res.end();
     await Promise.all([this.scanning, this.readingStatus]);

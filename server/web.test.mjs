@@ -191,7 +191,7 @@ test('authentication, path boundary, full text and JSON query parity with CLI', 
     const api = await f.request(route); assert.equal(api.status, 200);
     const cliHome = path.join(f.home, 'cli-home');
     await mkdir(path.join(cliHome, '.config/infohub'), { recursive: true });
-    await writeFile(path.join(cliHome, '.config/infohub/config.json'), JSON.stringify({ webUrl: origin, webUser: ['lpmasser', 'second'] }));
+    await writeFile(path.join(cliHome, '.config/infohub/config.json'), JSON.stringify({ webUrl: origin }));
     const cli = await run('node', [path.resolve(import.meta.dirname, '../cli/infohub.mjs'), '--root', f.workspace, ...cliArgs], { env: { HOME: cliHome, USERPROFILE: cliHome } });
     assert.deepEqual(await api.json(), JSON.parse(cli.stdout));
   }
@@ -236,30 +236,65 @@ test('optional static directory serves live assets and SPA routes while API rema
   console.log(JSON.stringify({ scenario: 'live-static-SPA', root: 200, asset: 200, fallback: 200, conditional: 304, liveAssetUpdate: true, protectedAPI: 401, apiFallback: false }));
 });
 
-test('annotations list uses the same parser on workspace/main/drafts including plain files; overview ignores all user authors', async t => {
-  const f = await fixture(t, true);
-  const target = path.join(f.workspace, 'docs/work.md'), original = await readFile(target, 'utf8');
-  await writeFile(target, original + '<!-- 批注 2026-11-09 lpmasser：user one -->\n<!-- 批注 2026-11-09 second: user two -->\n');
-  let overview = await (await f.request('/api/overview?source=workspace')).json();
-  assert.ok(!overview.needsAction.some(item => item.category === '卡住了'));
-  await writeFile(target, original + '<!-- 批注 2026-11-09 lpmasser：user one -->\n<!-- 批注 2026-11-09 second: user two -->\n<!-- 批注 2026-11-09 GPT-6.1 Sol：Agent 的问题\n多行 -->\n');
-  await writeFile(path.join(f.workspace, '普通 100%.md'), '# plain\n<!-- 批注 2026-11-09 lpmasser：plain -->\n```md\n<!-- 批注 invalid -->\n```\n<!-- 批注 2026-02-30 agent：invalid -->\n');
-  await git(f.workspace, ['add', '.']); await git(f.workspace, ['commit', '-m', 'annotation snapshot']);
-  await git(f.workspace, ['push', 'origin', 'HEAD:refs/heads/infohub-drafts/annotations-fixture']); await f.client.tick();
-  const workspace = await (await f.request('/api/annotations?source=workspace')).json();
-  assert.equal(workspace.version, 1); assert.equal(workspace.annotations.length, 4); assert.equal(workspace.issues.length, 1);
-  const note = workspace.annotations.find(a => a.author === 'GPT-6.1 Sol');
-  assert.deepEqual(note, { path: 'docs/work.md', objectId: 'work-1', title: 'Work', line: 11, endLine: 12, date: '2026-11-09', author: 'GPT-6.1 Sol', content: 'Agent 的问题\n多行' });
-  const plain = workspace.annotations.find(a => a.path === '普通 100%.md'); assert.equal(plain.objectId, null); assert.equal(plain.line, 2);
-  const draft = await (await f.request('/api/annotations?source=draft:annotations-fixture')).json();
-  assert.deepEqual(draft.annotations, workspace.annotations); assert.deepEqual(draft.issues, workspace.issues); assert.ok(draft.commit);
-  assert.deepEqual((await (await f.request('/api/annotations?source=main')).json()).annotations, []);
-  overview = await (await f.request('/api/overview?source=workspace')).json();
-  assert.equal(overview.needsAction[0].reason, 'Agent 的问题 多行'); assert.equal(overview.needsAction[0].category, '卡住了');
-  assert.equal(overview.needsAction[0].object.url, origin + '/o/work-1');
-  assert.equal((await fetch(f.base + '/api/annotations?source=workspace')).status, 401);
-  assert.equal((await f.request('/api/annotations')).status, 400);
-  console.log(JSON.stringify({ scenario: 'annotations-three-sources', workspace: 4, draft: 4, main: 0, formatIssues: 1, userAuthorsExcluded: ['lpmasser', 'second'], plainMetadata: null }));
+test('web annotations go to main at once through the sync, leave documents and unsaved work alone, and only own ones can be deleted', async t => {
+  const f = await fixture(t);
+  const untilDone = async promise => {
+    let done = false; promise.finally(() => { done = true; });
+    while (!done) { await f.client.tick(); await new Promise(resolve => setTimeout(resolve, 20)); }
+    return promise;
+  };
+  const abort = new AbortController();
+  const stream = await f.request('/api/events', { signal: abort.signal });
+  const reader = stream.body.getReader(), decoder = new TextDecoder(); let events = '';
+  t.after(() => { abort.abort(); return reader.cancel().catch(() => {}); });
+  // Unsaved-to-Git work in the clone must neither be published nor block the annotation.
+  await writeFile(path.join(f.workspace, 'raw.txt'), 'edited, not yet committed\n');
+  const head = await value(f.workspace, ['rev-parse', 'HEAD']);
+  const docText = await readFile(path.join(f.workspace, 'docs/project.md'), 'utf8');
+
+  const created = await untilDone(f.request('/api/annotations?source=workspace', { method: 'POST', body: JSON.stringify({ path: 'docs/project.md', content: ' 这里写错了 ', quote: 'needle', prefix: 'Search ', suffix: '\n' }) }));
+  assert.equal(created.status, 201);
+  const { annotation, commit } = await created.json();
+  const at = docText.indexOf('needle');
+  assert.deepEqual({ ...annotation, id: undefined, created: undefined }, { id: undefined, created: undefined, author: 'lpmasser', via: 'web', content: '这里写错了', quote: 'needle', state: 'anchored', anchor: { from: at, to: at + 6 }, deletable: true });
+  assert.equal(await value(f.remote, ['rev-parse', 'main']), commit);
+  assert.equal(await value(f.remote, ['rev-parse', `${commit}^`]), head);
+  assert.deepEqual((await value(f.remote, ['diff', '--name-only', '-z', `${commit}^`, commit])).split('\0').filter(Boolean), [`.infohub/批注/${annotation.id}.md`]);
+  assert.match(await value(f.remote, ['log', '-1', '--format=%an %B', commit]), /^lpmasser InfoHub 批注：新增/);
+  await f.client.tick();
+  assert.equal(await readFile(path.join(f.workspace, 'docs/project.md'), 'utf8'), docText);
+  assert.equal(await readFile(path.join(f.workspace, 'raw.txt'), 'utf8'), 'edited, not yet committed\n');
+  const deadline = Date.now() + 8000;
+  while (!/event: annotations/.test(events)) {
+    if (Date.now() > deadline) throw new Error('SSE timeout');
+    const { value: chunk } = await reader.read(); events += decoder.decode(chunk);
+  }
+
+  // An Agent's annotation arrives by a normal push; it is listed but not deletable on the web.
+  await git(f.peer, ['pull', '--ff-only', 'origin', 'main']);
+  await mkdir(path.join(f.peer, '.infohub/批注'), { recursive: true });
+  await writeFile(path.join(f.peer, '.infohub/批注/2026-12-02-agent001.md'), '---\ntarget: docs/project.md\nauthor: 某线主控\ncreated: 2099-01-01T00:00:00Z\n---\n整篇的问题\n');
+  await writeFile(path.join(f.peer, '.infohub/批注/2026-12-02-agent002.md'), '---\ntarget: work-1\nauthor: 某线主控\ncreated: 2026-12-02T08:00:00Z\n---\n卡住了\n');
+  await git(f.peer, ['add', '.']); await git(f.peer, ['commit', '-m', 'agent annotations']); await git(f.peer, ['push', 'origin', 'main']);
+  await f.client.tick();
+  const listed = await (await f.request('/api/annotations?source=workspace&path=docs%2Fproject.md')).json();
+  assert.equal(listed.base, (await f.request(fileURL('docs/project.md'))).headers.get('etag'));
+  assert.deepEqual(listed.annotations.map(a => [a.author, a.state, a.deletable]), [['lpmasser', 'anchored', true], ['某线主控', 'whole', false]]);
+  const main = await (await f.request('/api/annotations?source=main&path=docs%2Fproject.md')).json();
+  assert.deepEqual(main.annotations.map(a => a.deletable), [false, false]);
+  const overview = await (await f.request('/api/overview?source=workspace')).json();
+  assert.deepEqual(overview.needsAction.filter(item => item.category === '卡住了').map(item => [item.object.id, item.reason]), [['work-1', '卡住了']]);
+
+  assert.equal((await f.request('/api/annotations?source=workspace&id=2026-12-02-agent001', { method: 'DELETE' })).status, 403);
+  assert.equal((await f.request('/api/annotations?source=main', { method: 'POST', body: '{}' })).status, 403);
+  const deleted = await untilDone(f.request(`/api/annotations?source=workspace&id=${annotation.id}`, { method: 'DELETE' }));
+  assert.equal(deleted.status, 200);
+  assert.equal((await git(f.remote, ['cat-file', '-e', `main:.infohub/批注/${annotation.id}.md`], { allowFailure: true })).code, 128);
+  await f.client.tick();
+  assert.deepEqual((await (await f.request('/api/annotations?source=workspace&path=docs%2Fproject.md')).json()).annotations.map(a => a.author), ['某线主控']);
+  assert.equal((await fetch(f.base + '/api/annotations?source=workspace&path=docs%2Fproject.md')).status, 401);
+  assert.equal((await f.request('/api/annotations?source=workspace')).status, 400);
+  evidence('web-annotations-published-by-sync', { commit, file: annotation.id, deleteForbidden: 403 });
 });
 
 test('omitting staticDir retains the placeholder and non-root 404', async t => {

@@ -6,7 +6,8 @@ import { configureRuntime } from '../core/runtime.mjs';
 import { loadVault } from '../core/vault.mjs';
 import { buildOverview } from '../core/overview.mjs';
 import { queryFind, queryGet, queryAround } from '../core/query.mjs';
-import { inspectMarkdown } from '../core/annotations.mjs';
+import { parseAnnotationFiles, parseAnnotationFile, annotatesDocument, documentObjectId, displayText, locate, serializeAnnotation, newAnnotationId, annotationPath } from '../core/annotations.mjs';
+import { requestPublish, awaitPublish } from '../sync/annotation-publish.mjs';
 import { status } from '../sync/command.mjs';
 import { exists, value } from '../sync/git.mjs';
 import { Sessions, validHash, validUsername } from './web-auth.mjs';
@@ -45,6 +46,21 @@ function expectedVersion(req, allowCreate = false) {
   if (!expected && !none) throw new HttpError(428, 'VERSION_REQUIRED', '必须提供版本条件');
   if (!VERSION.test(expected || '') || none !== undefined) throw new HttpError(400, 'INVALID_VERSION', '需要单个强 ETag；新建用 If-None-Match: *');
   return { expected, create: false };
+}
+const PUBLISH_WAIT_MS = 25000;
+async function publish(root, request) {
+  const result = await awaitPublish(root, await requestPublish(root, request), PUBLISH_WAIT_MS);
+  if (!result) throw new HttpError(504, 'PUBLISH_PENDING', '批注已排队，后台同步还没处理完，稍后会出现');
+  if (!result.ok) throw new HttpError(result.code === 'ANNOTATION_REJECTED' ? 422 : 503, result.code, result.message);
+  return result.commit;
+}
+function decodeText(bytes) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new HttpError(400, 'NOT_TEXT', '文件不是有效 UTF-8 文本'); }
+}
+function annotationView(annotation, shown, deletable) {
+  const { id, author, via, created, content, quote } = annotation;
+  return { id, author, via, created, content, quote, ...locate(shown, annotation), deletable };
 }
 function treeEntries(files) {
   const dirs = new Set();
@@ -150,7 +166,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
         await safePath(files.root, 'ontology/ontology.json');
         try {
           const vault = await loadVault(files.root);
-          const output = route === '/api/overview' ? buildOverview(vault.index, new Date(), { webUsers: [...names], webUrl: origin }) : route === '/api/find' ? queryFind(vault, url.searchParams.getAll('arg'), { webUrl: origin }).snapshot
+          const output = route === '/api/overview' ? buildOverview(vault.index, new Date(), { webUrl: origin }) : route === '/api/find' ? queryFind(vault, url.searchParams.getAll('arg'), { webUrl: origin }).snapshot
             : route === '/api/get' ? queryGet(vault, url.searchParams.get('target'), { webUrl: origin }) : queryAround(vault, url.searchParams.getAll('arg'), { webUrl: origin });
           send(res, 200, output); return;
         } catch (error) { throw new HttpError(400, 'QUERY_ERROR', error.message); }
@@ -171,18 +187,39 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
         const { version: fileVersion, ...details } = result;
         send(res, 200, { version: 1, ...details, etag: fileVersion }, { ETag: fileVersion }); return;
       }
+      if (route === '/api/annotations' && req.method === 'POST') {
+        onlyWorkspace(source);
+        const input = await jsonBody(req);
+        const text = decodeText(await files.read({ source: 'workspace', commit: null }, input.path));
+        const optional = key => input[key] === undefined || typeof input[key] === 'string';
+        if (typeof input.content !== 'string' || !optional('quote') || !optional('prefix') || !optional('suffix')) throw new HttpError(400, 'INVALID_ANNOTATION', 'content 必填，quote、prefix、suffix 须是文字');
+        const now = new Date(), id = newAnnotationId(now), username = session.user.username;
+        const fileText = serializeAnnotation({ target: documentObjectId(text) ?? input.path, quote: input.quote, prefix: input.prefix, suffix: input.suffix, author: username, via: 'web', created: now.toISOString(), content: input.content });
+        const { annotation, issues } = parseAnnotationFile(fileText, annotationPath(id));
+        if (!annotation) throw new HttpError(400, 'INVALID_ANNOTATION', issues[0].message);
+        const commit = await publish(files.root, { op: 'create', id, author: username, text: fileText });
+        send(res, 201, { version: 1, annotation: annotationView(annotation, displayText(text), true), commit }); return;
+      }
+      if (route === '/api/annotations' && req.method === 'DELETE') {
+        onlyWorkspace(source);
+        const id = url.searchParams.get('id'), username = session.user.username;
+        // Published annotations (main) and ones already fast-forwarded into this clone.
+        const main = await files.source('main').catch(error => { if (error.status === 404) return null; throw error; });
+        const sources = [{ source: 'workspace', commit: null }, ...main ? [main] : []];
+        const found = parseAnnotationFiles((await Promise.all(sources.map(item => files.annotationFiles(item)))).flat()).annotations.find(annotation => annotation.id === id);
+        if (!found) { send(res, 200, { version: 1, id, commit: null }); return; }
+        if (found.via !== 'web' || found.author !== username) throw new HttpError(403, 'ANNOTATION_FORBIDDEN', '只能删除自己在网页上写的批注');
+        send(res, 200, { version: 1, id, commit: await publish(files.root, { op: 'delete', id, author: username }) }); return;
+      }
       const selected = await files.source(source);
       if (route === '/api/annotations' && req.method === 'GET') {
-        const annotations = [], issues = [];
-        for await (const file of files.contents(selected, Number.MAX_SAFE_INTEGER, '.md')) {
-          if (file.bytes === null) throw new HttpError(503, 'SOURCE_UNAVAILABLE', `读取批注文档时文件已变化，请重试`);
-          let text;
-          try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file.bytes); }
-          catch { issues.push({ path: file.path, message: 'Markdown 文件不是有效 UTF-8，无法读取批注' }); continue; }
-          const parsed = inspectMarkdown(text, file.path);
-          annotations.push(...parsed.annotations); issues.push(...parsed.issues);
-        }
-        send(res, 200, { version: 1, ...selected, annotations, issues }); return;
+        const relative = url.searchParams.get('path'), bytes = await files.read(selected, relative), text = decodeText(bytes);
+        const shown = displayText(text), document = { path: relative, objectId: documentObjectId(text) };
+        const { annotations } = parseAnnotationFiles(await files.annotationFiles(selected));
+        const own = annotation => source === 'workspace' && annotation.via === 'web' && annotation.author === session.user.username;
+        send(res, 200, { version: 1, ...selected, path: relative, base: etag(bytes),
+          annotations: annotations.filter(annotation => annotatesDocument(annotation, document)).map(annotation => annotationView(annotation, shown, own(annotation))) });
+        return;
       }
       if (route === '/api/tree' && req.method === 'GET') { send(res, 200, { version: 1, ...selected, entries: treeEntries(await files.tree(selected)) }); return; }
       if (route === '/api/file' && req.method === 'GET') {
