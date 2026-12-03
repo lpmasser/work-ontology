@@ -4,6 +4,7 @@ export { run } from '../core/process.mjs';
 import { readFile, writeFile, rename, mkdir, readdir, stat, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
 
 export const DRAFT_PREFIX = 'refs/heads/infohub-drafts/';
 export const STATUS_REF = 'refs/heads/infohub-status';
@@ -39,7 +40,17 @@ export async function save(file, data) {
   await mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
   await writeFile(temp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
-  await rename(temp, file);
+  // Windows can reject replacing an open destination even when the reader
+  // shares delete access. Wait only at the rename and keep the old file intact.
+  for (let retries = 0; ; retries++) {
+    try {
+      await rename(temp, file);
+      return;
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code) || retries === 5) throw error;
+      await pause(10 * 2 ** retries);
+    }
+  }
 }
 export async function exists(file) {
   try { await stat(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }

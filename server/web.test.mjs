@@ -8,6 +8,7 @@ import { createWebServer } from './web.mjs';
 import { Sessions } from './web-auth.mjs';
 import { runWebSync } from './web-sync.mjs';
 import { Client } from '../sync/client.mjs';
+import { status } from '../sync/command.mjs';
 import { git, value, save, sha256 } from '../sync/git.mjs';
 import { withWorkspaceLock } from '../sync/workspace-lock.mjs';
 import { run } from '../core/process.mjs';
@@ -62,7 +63,7 @@ async function authorize(base, username, { popup = false, destination = '/', den
   return { callback, cookie, scope: url.searchParams.get('scope') };
 }
 
-async function fixture(t, twoUsers = false, withStatic = false, config = {}, provider = 'gitlab') {
+async function fixture(t, twoUsers = false, withStatic = false, { login = true, ...config } = {}, provider = 'gitlab') {
   const home = await mkdtemp(path.join(tmpdir(), 'infohub-web-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const remote = path.join(home, 'remote.git'), workspaceRoot = path.join(home, 'workspaces');
@@ -113,10 +114,14 @@ async function fixture(t, twoUsers = false, withStatic = false, config = {}, pro
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => app.close());
   const base = `http://127.0.0.1:${app.server.address().port}`;
-  const { callback, cookie } = await authorize(base, 'lpmasser');
-  assert.equal(callback.status, 302);
-  assert.equal(callback.headers.get('location'), '/');
-  assert.ok(cookie);
+  let cookie = '';
+  if (login) {
+    const authorized = await authorize(base, 'lpmasser');
+    assert.equal(authorized.callback.status, 302);
+    assert.equal(authorized.callback.headers.get('location'), '/');
+    assert.ok(authorized.cookie);
+    cookie = authorized.cookie;
+  }
   const request = (url, options = {}) => fetch(base + url, { ...options, headers: { Cookie: cookie, Origin: origin, ...options.headers } });
   return { home, remote, workspace, workspaceRoot, sessionDir, settings, peer, client, app, base, cookie, request, staticDir };
 }
@@ -355,7 +360,7 @@ test('platform login preserves the callback contract, discovers a new workspace,
   const abort = new AbortController();
   let syncing;
   t.after(async () => { abort.abort(); await syncing; });
-  const f = await fixture(t);
+  const f = await fixture(t, false, false, { login: false });
   const response = await fetch(f.base + '/api/auth');
   assert.deepEqual(await response.json(), { version: 1, provider: 'gitlab', label: 'GitLab' });
   assert.equal((await fetch(f.base + '/api/auth/start?return=//elsewhere.test/')).status, 400);
@@ -412,10 +417,9 @@ test('platform login preserves the callback contract, discovers a new workspace,
     if (res.status === 200) return true;
     assert.equal(data.error.code, 'WORKSPACE_BUSY');
   });
-  assert.equal(await checkUntil(async () => {
-    const author = await value(f.remote, ['show', '-s', '--format=%an <%ae>', 'main']);
-    return author.startsWith('Alice Updated') && author;
-  }), 'Alice Updated <alice.updated@commit.test>');
+  // Repeated git show calls would look like competing Git operations on Windows.
+  await checkUntil(async () => (await status(root)).lastPush);
+  assert.equal(await value(f.remote, ['show', '-s', '--format=%an <%ae>', 'main']), 'Alice Updated <alice.updated@commit.test>');
   const reopened = await createWebServer(f.settings);
   await new Promise(resolve => reopened.server.listen(0, '127.0.0.1', resolve));
   t.after(() => reopened.close());

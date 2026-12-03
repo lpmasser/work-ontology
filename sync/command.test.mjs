@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, mkdir, open, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { status } from './command.mjs';
+import { save } from './git.mjs';
 
 test('status uses only files, distinguishes absent configuration from errors, and exposes a versioned projection', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'infohub-status-'));
@@ -54,4 +56,37 @@ test('on-demand idle is normal while a stopped Docker loop requires attention', 
   await writeFile(path.join(home, 'state.json'), JSON.stringify({ manager: 'docker', pending: {} }));
   assert.equal((await status(root)).manager, 'docker');
   assert.ok((await concerns(root)).some(s => s.includes('请检查同步容器')));
+});
+
+test('Windows state saves finish after a concurrent status reader closes', { skip: process.platform !== 'win32' }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'infohub-state-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, '.git/infohub-sync/state.json');
+  await save(file, { lastFetch: 'previous' });
+  const reader = await open(file, 'r');
+  const rename = fs.rename;
+  let blocked;
+  // A real read handle holds the old file until Windows rejects replacement.
+  // Intercept the result to release the reader before save tries again.
+  const mocked = t.mock.method(fs, 'rename', async (source, destination) => {
+    try { await rename(source, destination); }
+    catch (error) {
+      if (!blocked) {
+        blocked = error.code;
+        assert.equal((await status(root)).lastFetch, 'previous');
+        await reader.close();
+      }
+      throw error;
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    await save(file, { lastFetch: 'next' });
+    assert.ok(['EPERM', 'EBUSY'].includes(blocked), 'Windows rejected replacing the open state file');
+    assert.equal((await status(root)).lastFetch, 'next');
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+    await reader.close();
+  }
 });
