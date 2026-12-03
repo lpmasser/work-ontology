@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, mkdir, writeFile, readFile, copyFile, symlink, rename } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile, copyFile, symlink, rename, realpath } from 'node:fs/promises';
 import { findExecutable } from '../core/runtime.mjs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -13,13 +13,6 @@ async function writeAnnotation(root, id, fields) {
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, serializeAnnotation({ author: 'agent', created: '2026-11-09T00:00:00Z', ...fields }));
 }
-
-// 这些用例自己决定用哪个 codexhost。先清掉调用方 shell 里的入口，否则 brief/check
-// 会带着真实 CLI 拉起分离的活动循环；CLI 路径显式置空（而不是删掉），
-// 解析时就不会再去 PATH 里找真的 codexhost。
-const ambientCli = process.env.CODEXHOST_CLI_PATH;
-process.env.CODEXHOST_CLI_PATH = '';
-process.on('exit', () => { if (ambientCli !== undefined) process.env.CODEXHOST_CLI_PATH = ambientCli; });
 
 const testModel = {
   rulesPath: 'ontology/本库对象类与写法.md',
@@ -62,7 +55,6 @@ const testModel = {
       properties: {
         project_id: { type: 'id', required: true },
         progress: { type: 'text', required: true, values: ['未开始', '实施中', '已交付', '已取消'] },
-        owner_thread: { type: 'text', required: false },
         targets: { type: 'id-list', required: false }
       }
     },
@@ -633,57 +625,71 @@ test('an Agent writes, finds and deletes annotations outside the document, which
   assert.equal((await runCli(['--root', root, 'annotations', 'work-1'])).stdout, '没有批注');
 });
 
-const OWNER = 'codex://threads/11111111-1111-1111-1111-111111111111';
-
-async function ownerFixture(t) {
-  const home = await mkdtemp(path.join(tmpdir(), 'infohub owner-'));
+test('configured plugins receive the public API at the command, brief/check and property hooks', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'infohub-plugin-'));
+  const root = await createFixture();
   t.after(() => rm(home, { recursive: true, force: true }));
-  const root = path.join(home, 'vault');
-  await mkdir(path.join(root, 'ontology'), { recursive: true });
-  await mkdir(path.join(root, 'docs'), { recursive: true });
-  await writeFile(path.join(root, 'ontology/ontology.json'), JSON.stringify({
-    folders: ['docs'], primaryKey: 'ontology_id',
-    properties: { ontology_id: { type: 'text', required: true }, ontology_type: { type: 'text', required: true }, title: { type: 'text', required: true } },
-    objectTypes: { work_item: { label: '工作', properties: { progress: { type: 'text', required: true, values: ['未开始', '实施中', '已交付', '已取消'] }, owner_thread: { type: 'text', required: false } } } },
-    relations: {}
-  }));
-  const work = owner => `---\nontology_id: "work-a"\nontology_type: "work_item"\ntitle: "面板化线"\nprogress: "实施中"\n${owner ? `owner_thread: "${owner}"\n` : ''}---\n`;
-  await writeFile(path.join(root, 'docs/work.md'), work(OWNER));
-  return { root, home, work };
-}
-
-test('owner_thread passes only as a complete thread link on a work item', async t => {
-  const f = await ownerFixture(t);
-  const check = () => runCli(['--root', f.root, 'check', path.join(f.root, 'docs/work.md')]);
-  assert.equal((await check()).code, 0);
-  for (const [label, owner] of [['bare', '55555555-5555-5555-5555-555555555555'], ['note', `${OWNER}（主控）`], ['list', '[x]']]) {
-    await writeFile(path.join(f.root, 'docs/work.md'), f.work(label === 'list' ? '[x]' : owner));
-    const bad = await check();
-    assert.equal(bad.code, 1, label);
-    assert.match(bad.stdout, /docs\/work\.md：owner_thread 必须是完整的会话链接/, label);
-  }
-  await writeFile(path.join(f.root, 'docs/work.md'), `---\nontology_id: "work-a"\nontology_type: "work_item"\ntitle: "面板化线"\nprogress: "实施中"\nowner_thread: ""\n---\n`);
-  assert.match((await check()).stdout, /owner_thread 必须是完整的会话链接/);
-  await writeFile(path.join(f.root, 'docs/work.md'), `---\nontology_id: "work-a"\nontology_type: "work_item"\ntitle: "面板化线"\nprogress: "实施中"\n---\n`);
-  assert.equal((await check()).code, 0);
-});
-
-test('unsubscribe opts the current owner out of the work summary and subscribe restores it', async t => {
-  const f = await ownerFixture(t);
-  const optOut = async () => JSON.parse(await readFile(path.join(f.root, '.git/infohub-summary/optout.json'), 'utf8'));
-  await mkdir(path.join(f.home, '.config/infohub'), { recursive: true });
-  await writeFile(path.join(f.home, '.config/infohub/config.json'),
-    JSON.stringify({ repositories: [{ root: f.root, repository: 'fixture', personal: true }] }));
-  const subscription = command => runCli([command, 'work-a'], f.home);
-  const off = await subscription('unsubscribe');
-  assert.equal(off.code, 0, off.stderr);
-  assert.deepEqual(await optOut(), { 'work-a': OWNER });
-  const on = await subscription('subscribe');
-  assert.equal(on.code, 0, on.stderr);
-  assert.deepEqual(await optOut(), {});
-  await writeFile(path.join(f.root, 'docs/work.md'), f.work(null));
-  const none = await runCli(['--root', f.root, 'unsubscribe', 'work-a']);
-  assert.notEqual(none.code, 0);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = path.join(home, '.config/infohub/config.json');
+  const module = path.join(home, 'first plugin.mjs');
+  const activity = path.join(home, 'calls.json');
+  const doc = path.join(root, 'docs/proj1.md');
+  const other = path.join(root, 'docs/proj2.md');
+  const model = path.join(root, 'ontology/ontology.json');
+  await mkdir(path.dirname(config), { recursive: true });
+  const writeConfig = plugins => writeFile(config, JSON.stringify({ repositories: [{ root, repository: 'fixture' }], plugins }));
+  await writeFile(module, `
+    export default {
+      commands: { audit: { help: ' <id> Audit the workspace', async run({ args, repositories, local }, api) {
+        const objects = await api.loadObjects(local.root);
+        console.log(JSON.stringify({ keys: Object.keys(api).sort(), runtime: Object.keys(api.runtime).sort(),
+          root: repositories[0].root, known: objects.some(object => object.id === args[0]),
+          active: objects.filter(api.isActiveWork).map(object => object.id),
+          utilities: ['findExecutable','isProcessAlive','lease','readJson','writeJson'].every(name => typeof api[name] === 'function') }));
+        return 7;
+      } } },
+      async onBriefOrCheck(context, api) {
+        const file = ${JSON.stringify(activity)};
+        const calls = await api.readJson(file, []);
+        await api.writeJson(file, [...calls, context]);
+      },
+      validateProperties({ path, type, properties }, api) {
+        if (!api.runtime.cli) throw Error('missing API');
+        return properties.accepted === true ? [] : [type + ' rejected ' + path];
+      }
+    };
+  `);
+  await writeFile(doc, (await readFile(doc, 'utf8')).replace('---\n#', 'plugins: {example: {accepted: false}, other: {list: [1, {x: true}]}}\n---\n#'));
+  const disabled = await runCli(['--root', root, 'check', doc], home);
+  assert.equal(disabled.code, 0, disabled.stderr + disabled.stdout);
+  assert.doesNotMatch((await runCli(['help'], home)).stdout, /Audit the workspace/);
+  await writeConfig({ example: module });
+  const help = await runCli(['help'], home);
+  assert.match(help.stdout, /audit <id> Audit the workspace/);
+  const command = await runCli(['audit', 'project-1'], home);
+  assert.equal(command.code, 7, command.stderr);
+  const api = JSON.parse(command.stdout);
+  assert.deepEqual(api.keys, ['findExecutable', 'isActiveWork', 'isProcessAlive', 'lease', 'loadObjects', 'readJson', 'runtime', 'writeJson']);
+  assert.deepEqual(api.runtime, ['cli', 'node']);
+  assert.equal(api.root, await realpath(root));
+  assert.equal(api.known && api.utilities && api.active.includes('work-1'), true);
+  assert.equal((await runCli(['brief', 'project-1'], home)).code, 0);
+  assert.equal((await runCli(['check', other], home)).code, 0);
+  const invalid = await runCli(['check', doc], home);
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stdout, /docs\/proj1\.md：project rejected docs\/proj1\.md/);
+  const fullByModel = await runCli(['check', model], home);
+  assert.match(fullByModel.stdout, /project rejected docs\/proj1\.md/);
+  const calls = JSON.parse(await readFile(activity, 'utf8'));
+  assert.deepEqual(calls, Array(4).fill({ root: api.root, personal: false }));
+  const get = await runCli(['get', 'project-1', '--json'], home);
+  assert.deepEqual(JSON.parse(get.stdout).object.frontmatter.plugins.other, { list: [1, { x: true }] });
+  assert.match((await runCli(['get', 'project-1'], home)).stdout, /"other":\{"list":\[1,\{"x":true\}\]\}/);
+  await writeConfig({ example: module, other: module });
+  assert.match((await runCli(['help'], home)).stderr, /配置错误.*audit.*已存在/);
+  await writeFile(module + '.mjs', 'export default {commands: {brief: {}}};');
+  await writeConfig({ example: module + '.mjs' });
+  assert.match((await runCli(['help'], home)).stderr, /配置错误.*brief.*已存在/);
 });
 
 test('around excludes archived requirements and work items by default and lists them with --include-archived', async t => {

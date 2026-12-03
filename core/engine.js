@@ -31,8 +31,8 @@ function validateModel(model) {
   }
 }
 
-// 负责会话只收完整链接；活动判断共用这一份。
-export const OWNER_THREAD_PATTERN = /^codex:\/\/threads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isMapping = value => value !== null && typeof value === 'object'
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 
 function objectInfo(object) {
   const { frontmatter, ...info } = object;
@@ -74,16 +74,10 @@ function buildIndex(notes, model) {
       issue(path, `属性缺失或值无效：${invalid.map(([field]) => field).join('、')}`);
       continue;
     }
-    // 负责会话只有工作能填，且只收完整的会话链接；空值、列表和裸 ID 都由这里报。
-    if (Object.hasOwn(fm, 'owner_thread')) {
-      if (fm.ontology_type !== 'work_item') {
-        issue(path, `owner_thread 只能用于 work_item 对象，当前为 ${fm.ontology_type}`);
-        continue;
-      }
-      if (typeof fm.owner_thread !== 'string' || !OWNER_THREAD_PATTERN.test(fm.owner_thread)) {
-        issue(path, `owner_thread 必须是完整的会话链接 codex://threads/<UUID>：${JSON.stringify(fm.owner_thread ?? null)}`);
-        continue;
-      }
+    if (Object.hasOwn(fm, 'plugins') && (!isMapping(fm.plugins)
+      || Object.entries(fm.plugins).some(([name, properties]) => !name.trim() || !isMapping(properties)))) {
+      issue(path, 'plugins 必须是非空插件名到属性映射的映射');
+      continue;
     }
     if (duplicates.has(id)) continue;
     objects.set(id, {

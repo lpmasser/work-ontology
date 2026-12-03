@@ -28,7 +28,7 @@ function installPrePush(root, node) {
   writeFileSync(hook, `#!/bin/sh\n${marker}\nexec ${quote(node)} ${quote(path.join(repoRoot, 'sync/pre-push.mjs'))} "$@"\n`, { mode: 0o755 });
 }
 
-export async function installCli(repositories, userHome = homedir()) {
+export async function installCli(repositories, userHome = homedir(), plugins) {
   // npm owns the platform-specific global shims.
   npm(['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: repoRoot, stdio: 'inherit' });
   const command = await installCommand(repoRoot, userHome);
@@ -45,7 +45,7 @@ export async function installCli(repositories, userHome = homedir()) {
   const file = configPath(userHome);
   const runtime = { node: command.node, git: command.git, cli: path.join(repoRoot, 'cli/infohub.mjs') };
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify({ repositories, runtime }, null, 2) + '\n', 'utf8');
+  await writeFile(file, JSON.stringify({ repositories, runtime, plugins }, null, 2) + '\n', 'utf8');
   console.log(`已更新配置: ${file}`);
 }
 
@@ -66,7 +66,8 @@ export async function install(argv = process.argv.slice(2)) {
   for (const { root, repository } of repositories) await ensureInfoHub(root, repository);
   const resolved = await resolveRepositories(repositories);
   console.log('安装 CLI、Skill 和常驻指令');
-  await installCli(resolved, userHome);
+  const installedConfig = argv.length ? await readConfig(configPath(userHome)) : config;
+  await installCli(resolved, userHome, Object.hasOwn(config, 'plugins') ? config.plugins : installedConfig?.plugins);
 
   const personalRoot = resolved.find(entry => entry.personal)?.root;
   if (personalRoot) {

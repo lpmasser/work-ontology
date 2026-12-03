@@ -6,11 +6,9 @@ import { realpathSync } from 'node:fs';
 import { realpath, readFile, writeFile, mkdir, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { configureRuntime, readConfig } from '../core/runtime.mjs';
-import { loadVault } from '../core/vault.mjs';
+import { loadVault, MODEL_PATH } from '../core/vault.mjs';
 import { buildOverview } from '../core/overview.mjs';
 import { isArchivedPath, isUnfinishedWork, needsUserDecision, searchAround } from '../core/engine.js';
-import { findSummaryCli } from '../summary/codexhost.mjs';
-import { ensureSummary, runSummary, setSubscription } from '../summary/loop.mjs';
 import { resolveProject, resolveObjectId, filterObjects, objectVault, queryFindVaults, queryGet, queryAroundVaults, documentAnnotations } from '../core/query.mjs';
 import { checkPaths, selectIssues } from '../core/validation.mjs';
 import { annotationSummary, annotationPath, newAnnotationId, serializeAnnotation, selectionContext, displayText, documentObjectId } from '../core/annotations.mjs';
@@ -20,31 +18,39 @@ import { command as syncCommand, concerns } from '../sync/command.mjs';
 import { ensureOnDemand } from '../sync/on-demand.mjs';
 import { writeResident } from '../core/resident.mjs';
 import { updateTool } from './update.mjs';
+import { loadPlugins, onBriefOrCheck, pluginApi, propertyIssues } from './plugins.mjs';
 
 const toolRoot = path.resolve(import.meta.dirname, '..');
 
-const USAGE = `用法: infohub <命令> [参数...]
+const BUILTIN_HELP = {
+  brief: ' <项目>                                              获取项目开工说明（项目 ID 或 title）',
+  find: ' [文本] [--type <类>] [--project <项目>] [--where <k=v>]... 查找对象',
+  overview: '                                                 工作台汇总（JSON，同一次文档库快照）',
+  around: ' <ID或路径>... [--relation <关系>] [--direction outgoing|incoming] [--include-archived] 查询关联对象（默认不含 archive/ 下的需求和工作）',
+  get: ' <ID或路径>                                             获取对象路径、全部属性和它的批注',
+  annotations: ' [项目|ID|路径]                                 列出批注（先拉一次远端）；不给参数列出全部\n  annotations delete <批注ID>                                删除一条批注（只改工作区，随修正一起提交）',
+  annotate: ' <ID或路径> --author <作者> [--quote <原文>] <内容>  写一条批注（只改工作区，随修正一起提交）',
+  check: ' [路径...]                                           校验对象与模型（有错误退出码 1；附本库文档自查提示）',
+  sync: ' run|status|logs                               前台同步或查看状态（brief/check 按需启动；服务器由 Docker 托管）',
+  help: '                                                     显示帮助信息',
+};
+const BUILTIN_COMMANDS = new Set(Object.keys(BUILTIN_HELP));
+
+function usage(commands) {
+  const builtin = Object.entries(BUILTIN_HELP).map(([name, help]) => `  ${name}${help}`);
+  const extensions = [...commands].filter(([, command]) => command.help)
+    .map(([name, command]) => `  ${name}${command.help}`);
+  return `用法: infohub <命令> [参数...]
 
 命令:
-  brief <项目>                                              获取项目开工说明（项目 ID 或 title）
-  find [文本] [--type <类>] [--project <项目>] [--where <k=v>]... 查找对象
-  overview                                                 工作台汇总（JSON，同一次文档库快照）
-  around <ID或路径>... [--relation <关系>] [--direction outgoing|incoming] [--include-archived] 查询关联对象（默认不含 archive/ 下的需求和工作）
-  get <ID或路径>                                             获取对象路径、全部属性和它的批注
-  annotations [项目|ID|路径]                                 列出批注（先拉一次远端）；不给参数列出全部
-  annotate <ID或路径> --author <作者> [--quote <原文>] <内容>  写一条批注（只改工作区，随修正一起提交）
-  annotations delete <批注ID>                                删除一条批注（只改工作区，随修正一起提交）
-  check [路径...]                                           校验对象与模型（有错误退出码 1；附本库文档自查提示）
-  subscribe <工作 ID>                                       给这件工作现在的负责会话恢复订阅工作汇总
-  unsubscribe <工作 ID>                                     退订工作汇总（工作暂停时用；换了负责会话会自动给新人订上）
-  sync run|status|logs                               前台同步或查看状态（brief/check 按需启动；服务器由 Docker 托管）
-  help                                                     显示帮助信息
+${[...builtin, ...extensions].join('\n')}
 
 选项:
   --root <目录>                                             指定 InfoHub 根目录（覆盖配置文件）
   find/get/around --json                                    输出带 version 的查询 JSON
   find --where-not <k=v> [--has <字段>]                     排除匹配值；要求字段非空，可重复
 `;
+}
 
 function parseCliArgs(argv) {
   let root = null;
@@ -202,25 +208,13 @@ async function handleGet(vault, target, json, config) {
   console.log(`路径: ${obj.path}`);
   if (obj.url) console.log(`网页: ${obj.url}`);
   for (const [key, val] of Object.entries(obj.frontmatter)) {
-    const displayVal = Array.isArray(val) ? val.join(', ') : val;
+    const displayVal = Array.isArray(val) ? val.join(', ') : val && typeof val === 'object' ? JSON.stringify(val) : val;
     console.log(`${key}: ${displayVal}`);
   }
   if (snapshot.annotations.length) {
     console.log(`批注 (${snapshot.annotations.length}):`);
     for (const annotation of snapshot.annotations) console.log(annotationLines(annotation, '  ').join('\n'));
   }
-}
-
-async function handleSubscription(root, index, id, subscribed) {
-  const object = id && index.objects.get(id);
-  if (!object || object.type !== 'work_item') throw new Error(`找不到工作对象：${id ?? ''}`);
-  const owner = object.frontmatter.owner_thread;
-  if (!owner) throw new Error(`${id} 没有负责会话（owner_thread），没有订阅可改`);
-  await setSubscription(root, { id, owner }, subscribed);
-  console.log(subscribed
-    ? `已订阅：${object.title} 的工作汇总发给 ${owner}`
-    : `已退订：${object.title} 不再给 ${owner} 发工作汇总；换了负责会话会自动给新人订上`);
-  return 0;
 }
 
 const CURRENT_TYPES = new Set(['project', 'capability', 'standard', 'method', 'requirement']);
@@ -259,9 +253,14 @@ function printCheckHints({ vault, root }, targets, full) {
   }
 }
 
-async function handleCheck({ vault, root }, paths) {
+async function handleCheck({ vault, root }, paths, plugins, api) {
   const targets = await checkPaths(root, paths, vault.model);
-  const issues = paths.length ? selectIssues(vault.index.issues, targets) : vault.index.issues;
+  const issues = paths.length ? selectIssues(vault.index.issues, targets) : [...vault.index.issues];
+  if (plugins.size) {
+    const objects = [...vault.index.objects.values()]
+      .filter(object => !paths.length || targets.includes(MODEL_PATH) || targets.includes(object.path));
+    issues.push(...propertyIssues(plugins, objects, api));
+  }
 
   if (issues.length === 0) {
     console.log('无问题');
@@ -364,7 +363,7 @@ async function handleAnnotationDelete(vaults, id) {
   console.log('它只在工作区里删除，和修正文档的改动一起提交推送');
 }
 
-async function checkVaults(entries, paths, summaryCli) {
+async function checkVaults(entries, paths, plugins, api) {
   const targets = new Map();
   if (!paths.length) for (const entry of entries) targets.set(entry, []);
   for (const input of paths) {
@@ -378,17 +377,17 @@ async function checkVaults(entries, paths, summaryCli) {
   let exit = 0;
   for (const [entry, files] of targets) {
     await startSync(entry.root, false);
-    if (entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
-    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files));
+    await onBriefOrCheck(plugins, entry, api);
+    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files, plugins, api));
   }
   return exit;
 }
 
-function restartBrief(argv) {
+function restartBrief(argv, originalPath) {
   // Load the updated command and all its imports in a fresh Node process.
   const script = `import { run } from ${JSON.stringify(import.meta.url)}; await run(process.argv.slice(2), true);`;
   const child = spawnSync(process.execPath, ['--input-type=module', '--eval', script, '--', '.', ...argv],
-    { stdio: 'inherit', windowsHide: true });
+    { stdio: 'inherit', windowsHide: true, env: { ...process.env, PATH: originalPath } });
   if (child.error) throw child.error;
   if (child.signal) throw new Error(`更新后的 brief 已中断：${child.signal}`);
   return child.status;
@@ -398,21 +397,24 @@ export async function main(argv = process.argv.slice(2), updated = false) {
   const { root: cliRoot, args } = parseCliArgs(argv);
   const [command, ...params] = args;
 
+  const originalPath = process.env.PATH ?? '';
+  const config = await readConfig();
   if (!command || command === 'help') {
-    console.log(USAGE);
+    const { commands } = await loadPlugins(config?.plugins, BUILTIN_COMMANDS);
+    console.log(usage(commands));
     return command === 'help' ? 0 : 1;
   }
-
-  const config = await readConfig();
   if (!cliRoot && !config) throw new Error('未指定 InfoHub 根目录；请使用 --root <dir> 或运行 scripts/install.mjs。');
-  const summaryCli = command === 'brief' || command === 'check' ? findSummaryCli() : null;
   await configureRuntime(config);
   const configured = config && (!cliRoot || config.repositories) ? repositoryConfig(config) : [];
   const installed = config?.runtime?.cli === import.meta.filename;
   if (command === 'brief') {
     if (!params[0]) throw new Error('brief 命令缺少 <项目> 参数');
-    if (installed && !updated && await updateTool(toolRoot)) return restartBrief(argv);
+    if (installed && !updated && await updateTool(toolRoot)) return restartBrief(argv, originalPath);
   }
+  const usePlugins = command === 'brief' || command === 'check' || !BUILTIN_COMMANDS.has(command);
+  const { commands, plugins } = await loadPlugins(usePlugins ? config?.plugins : undefined, BUILTIN_COMMANDS);
+  const api = plugins.size ? pluginApi(import.meta.filename, originalPath) : undefined;
 
   let entries;
   if (cliRoot) {
@@ -425,11 +427,13 @@ export async function main(argv = process.argv.slice(2), updated = false) {
   const local = repositoryForPath(entries, process.cwd()) || entries[0];
 
   if (command === 'sync') { await syncCommand(local.root, params); return 0; }
-  if (command === 'check') return await checkVaults(entries, params, summaryCli);
-  if (command === 'summary' && params[0] === 'run') {
-    if (!local.personal) throw new Error('工作汇总只在个人库启用');
-    await runSummary(local.root);
-    return 0;
+  if (command === 'check') return await checkVaults(entries, params, plugins, api);
+  if (commands.has(command)) {
+    return await commands.get(command).run({ args: params, repositories: entries, local }, api);
+  }
+  if (!BUILTIN_COMMANDS.has(command)) {
+    console.error(`未知命令: ${command}\n\n${usage(commands)}`);
+    return 1;
   }
   if (command === 'brief') {
     for (const { root } of entries) await startSync(root, true);
@@ -459,7 +463,7 @@ export async function main(argv = process.argv.slice(2), updated = false) {
     case 'brief': {
       const project = resolveProject(vaults, params[0]);
       const entry = vaults.find(({ vault }) => vault.index.objects.get(project.id) === project);
-      if (entry.personal) await ensureSummary(entry.root, { cli: summaryCli });
+      await onBriefOrCheck(plugins, entry, api);
       await handleBrief(entry, project);
       return 0;
     }
@@ -481,15 +485,6 @@ export async function main(argv = process.argv.slice(2), updated = false) {
       await handleGet(entry.vault, target, params.includes('--json'), entry);
       return 0;
     }
-    case 'subscribe':
-    case 'unsubscribe': {
-      const entry = vaults.find(entry => entry.personal);
-      if (!entry) throw new Error('工作汇总只在个人库启用');
-      return await handleSubscription(entry.root, entry.vault.index, params[0], command === 'subscribe');
-    }
-    default:
-      console.error(`未知命令: ${command}\n\n${USAGE}`);
-      return 1;
   }
 }
 

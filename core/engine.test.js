@@ -300,30 +300,18 @@ test('one source type and foreign-key field cannot be assigned to multiple relat
   assert.throws(() => validateModel(schema), /无效关系映射：also_targets.*work_item\.targets.*targets/);
 });
 
-test('owner_thread accepts only a complete thread link on work items', () => {
-  const link = 'codex://threads/debe5f7d-8d1d-4c1a-8796-405b8bbce2f5';
-  const accepted = () => buildIndex([note('work', 'work_item', { owner_thread: link }),
-    note('cap', 'capability')], model);
-  assert.deepEqual(accepted().issues, []);
-  assert.deepEqual(buildIndex([note('work', 'work_item')], model).issues, []);
-
-  const rejected = [
-    ['work-item-empty', { owner_thread: '' }],
-    ['work-item-list', { owner_thread: [link] }],
-    ['work-item-bare', { owner_thread: 'debe5f7d-8d1d-4c1a-8796-405b8bbce2f5' }],
-    ['work-item-note', { owner_thread: `${link}（主控）` }],
-    ['work-item-short', { owner_thread: 'codex://threads/debe5f7d' }]
-  ];
-  for (const [label, properties] of rejected) {
-    const result = buildIndex([note('work', 'work_item', properties)], model);
-    assert.equal(result.issues.length, 1, label);
-    assert.match(result.issues[0].message, /owner_thread.*codex:\/\/threads/, label);
-    assert.equal(result.objects.has('work'), false, label);
+test('plugin properties are optional mappings on every object type and keep opaque values', () => {
+  const plugins = { example: { list: [1, null, { nested: false }] }, unused: {} };
+  for (const type of ['work_item', 'capability']) {
+    const result = buildIndex([note('object', type, { plugins })], model);
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(result.objects.get('object').frontmatter.plugins, plugins);
   }
-  const wrongType = buildIndex([note('cap', 'capability', { owner_thread: link })], model);
-  assert.equal(wrongType.issues.length, 1);
-  assert.equal(wrongType.issues[0].path, 'cap.md');
-  assert.match(wrongType.issues[0].message, /owner_thread 只能用于 work_item/);
+  for (const plugins of [null, [], 'word', { example: null }, { example: [] }, { example: 'word' }, { ' ': {} }]) {
+    const result = buildIndex([note('object', 'capability', { plugins })], model);
+    assert.equal(result.issues.length, 1);
+    assert.match(result.issues[0].message, /plugins.*映射/);
+  }
 });
 
 test('searchAround excludes archived requirements and work items by default and lists them when requested', () => {

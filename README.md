@@ -31,8 +31,6 @@ The installer clones or reuses each checkout, sets up the global command and Inf
 
 `brief`, `get` and `around` resolve projects and objects in their owning workspace. `find` searches every configured workspace, and `check <paths...>` validates each file in its own workspace. Use `--root <directory>` to select a checkout explicitly. `sync` and `overview` use the workspace containing the current directory or the first listed workspace. Use Git from each checkout to commit and push its files.
 
-A work item may carry `owner_thread`, the full `codex://threads/<UUID>` link of the session responsible for it; `infohub check` and push validation accept the field only on work items with a complete link. It records who is responsible; sessions follow each other through their own codexhost watches. In the personal workspace, when a codexhost CLI is available (`CODEXHOST_CLI_PATH`, else `codexhost` on `PATH`), `infohub brief` and `infohub check` also start an on-demand work summary: the current owner of each unfinished work item is subscribed by default and is told once when the owner is first set or changes; after that each owner session gets at most one summary every 15 minutes covering all its works, sent only when something needs it — a delegated session running with nobody watching it, or one that stopped unfinished. `infohub unsubscribe <work ID>` opts the current owner out (a new owner is subscribed again); `infohub subscribe <work ID>` restores it.
-
 The installed `infohub brief` first fast-forwards the tool checkout to `origin/main` and refreshes the Skill links after an update. When the tool checkout is dirty, on another branch, unable to fetch or unable to fast-forward, `brief` reports the reason and current revision and continues. It then refreshes each selected content checkout with a 10-second limit per checkout, refreshes the generated instructions, and launches the existing `infohub sync run` detached if no loop is alive. `infohub check` also ensures a loop is running. The PID lease prevents duplicate loops. With an existing loop, brief skips its exclusive opening refresh and leaves synchronization to that loop. Windows launches without a console. Local on-demand loops exit after 10 continuous minutes with a clean workspace and all commits published; this keeps short Agent pauses covered without running throughout an unused login session. Dirty content still follows the existing draft backup and 30-minute idle auto-commit policy. Docker and manual foreground loops keep running.
 
 Desktop preferences, sessions and `.git/infohub-workbench` caches are retained; the content repository is never removed. If an old desktop build cannot handle `--quit`, or a save prompt is cancelled, migration stops before removal and asks you to exit from the application once. See [synchronization and migration](scripts/SERVICES.md) for lifecycle, status and platform limits.
@@ -43,7 +41,6 @@ An InfoHub workspace supplies `ontology/ontology.json`, Markdown objects, its ru
 infohub brief <project>
 infohub find --type work_item
 infohub overview
-infohub unsubscribe <work ID>
 infohub sync status
 infohub check
 npm test
@@ -52,3 +49,36 @@ npm test
 Maintainers: see [AGENTS.md](AGENTS.md). Licensed under [MIT](LICENSE).
 
 Annotations live outside documents, one file per annotation in `.infohub/批注/` of the vault holding the annotated document; `core/annotations.mjs` owns their format, anchoring and validation. `infohub annotations [target]` lists them, `infohub annotate <target> --author <who> [--quote <text>] <content>` writes one and `infohub annotations delete <id>` removes one; both only change the working tree, so the Agent commits them with its document change. Project `brief` lists annotated objects, `get`/`around` show an object's annotations and `check` reminds about them. Overview's blocked work comes from annotations not written on the web (`via: web`). Annotations written on the web are published to `main` at once by the background sync; see [the API contract](server/WEB-API.md).
+
+## CLI plugins
+
+Enable a trusted local JavaScript module by adding its absolute entry path to the optional `plugins` mapping in `~/.config/infohub/config.json`. The installer preserves those entries. Each key is also the plugin's property namespace.
+
+```json
+{
+  "plugins": {
+    "example": "/absolute/path/to/example/plugin.mjs"
+  }
+}
+```
+
+The module default-exports an object with any of these three hooks. Each hook receives the host API as its second argument.
+
+- `commands` maps a command name to `{ help?, run(context, api) }`. An optional `help` starts with a space and supplies the argument synopsis and description after the name. `run({ args, repositories, local }, api)` can be async and returns an exit code. `repositories` lists the selected repositories and `local` is the current or default entry. Each entry exposes `root` and the optional `personal` flag. Names must be unique across plugins and built-ins.
+- `onBriefOrCheck({ root, personal }, api)` can be async. `brief` calls it after refresh and project resolution for the owning repository. `check` calls it after starting synchronization for each selected repository.
+- `validateProperties({ path, type, properties }, api)` returns an array of diagnostic messages. Local `check` calls it for each selected object's structurally valid namespace matching the plugin name. An explicit model file checks every object in that repository. Issues appear with the file path and affect the exit code.
+
+The host API exposes the following values for plugins.
+
+| API | Contract |
+| --- | --- |
+| `runtime` | Absolute `node` and `cli` paths to invoke this InfoHub installation. |
+| `findExecutable(name)` | Resolve an executable from the original CLI PATH, or return `undefined`. |
+| `loadObjects(root)` | Promise of indexed objects with `id`, `type`, `title`, vault-relative `path`, and `frontmatter`. |
+| `isActiveWork(object)` | True for an unfinished, unarchived work item. |
+| `isProcessAlive(pid)` | Whether a PID is alive. |
+| `lease(file, { ifBusy: true })` | Promise of an async release function, or `null` when another process holds the lease. |
+| `readJson(file, fallback)` | Promise of parsed JSON, or the supplied value for a missing file. |
+| `writeJson(file, value)` | Promise that resolves after atomically replacing the JSON file. |
+
+Object frontmatter accepts optional `plugins` on any object class. It is a mapping of nonempty plugin names to property mappings. Namespace values and nested data survive without the corresponding plugin. Pre-push, server validation, and synchronization preflight validate the structure and the usual model rules independently of local plugin configuration.
