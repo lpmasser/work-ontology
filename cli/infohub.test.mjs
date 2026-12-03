@@ -290,6 +290,53 @@ test('brief outputs the five sections with correct filtering rules', async () =>
   }
 });
 
+test('installed brief refreshes OpenCode instructions and the InfoHub Skill after a tool update', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'infohub-opencode-'));
+  const root = await createFixture();
+  t.after(() => Promise.all([home, root].map(directory => rm(directory, { recursive: true, force: true }))));
+  const defaultDir = path.join(home, '.config/opencode');
+  const overrideDir = path.join(home, 'OpenCode profile');
+  const xdgConfig = path.join(home, 'XDG config');
+  await mkdir(defaultDir, { recursive: true });
+  await mkdir(overrideDir);
+  await mkdir(path.join(xdgConfig, 'opencode'), { recursive: true });
+
+  const configDir = path.join(home, '.config/infohub');
+  await mkdir(configDir);
+  const cli = path.join(import.meta.dirname, 'infohub.mjs');
+  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
+    repositories: [{ root, repository: 'fixture' }],
+    runtime: { cli, node: process.execPath, git: findExecutable('git') },
+  }));
+  const brief = `const { run } = await import(${JSON.stringify(new URL('./infohub.mjs', import.meta.url).href)});
+    await run(['brief', 'project-1'], true);`;
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.XDG_CONFIG_HOME;
+  delete env.OPENCODE_CONFIG_DIR;
+  const prefix = 'OpenCode 手写前言  \n\n';
+  const suffix = '\n\nOpenCode 手写补充  \n';
+  const old = prefix + '<!-- infohub:begin old -->\n过期内容\n<!-- infohub:end -->' + suffix;
+  const source = path.resolve(import.meta.dirname, '../skill/SKILL.md');
+  for (const [directory, settings] of [
+    [defaultDir, {}],
+    [overrideDir, { XDG_CONFIG_HOME: xdgConfig, OPENCODE_CONFIG_DIR: overrideDir }],
+  ]) {
+    const instructions = path.join(directory, 'AGENTS.md');
+    await writeFile(instructions, old);
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', brief], {
+      env: { ...env, ...settings }, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /项目入口/);
+    const refreshed = await readFile(instructions, 'utf8');
+    assert.ok(refreshed.startsWith(prefix + '<!-- infohub:begin'));
+    assert.ok(refreshed.endsWith('<!-- infohub:end -->' + suffix));
+    assert.doesNotMatch(refreshed, /过期内容/);
+    assert.equal(await realpath(path.join(directory, 'skills/infohub/SKILL.md')), await realpath(source));
+  }
+  await assert.rejects(readFile(path.join(xdgConfig, 'opencode/AGENTS.md')), { code: 'ENOENT' });
+});
+
 test('brief excludes archived standards and methods', async t => {
   const root = await createFixture();
   t.after(() => rm(root, { recursive: true, force: true }));

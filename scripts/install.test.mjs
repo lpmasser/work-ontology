@@ -50,6 +50,8 @@ test('mergeResident 只替换生成段，保留标记外手写的内容', () => 
   const out = mergeResident(old, block);
   assert.equal(out, '手写前言\n\n' + block + '\n# 手写补充\n');
   assert.equal(mergeResident('手写指令\n', block), '手写指令\n\n' + block);
+  const manual = '手写指令  \n\n\n';
+  assert.equal(mergeResident(manual, block), manual + block);
 });
 
 test('renderResident 缺少常驻指令一节时报错', () => {
@@ -83,7 +85,19 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   await writeFile(path.join(packagedSkill, 'package.json'), JSON.stringify(skillPackage));
   await writeFile(path.join(packagedSkill, 'package-lock.json'), JSON.stringify(lock));
   await mkdir(path.join(home, '.codex'), { recursive: true });
-  await mkdir(path.join(home, '.gemini'), { recursive: true });
+  await mkdir(path.join(home, '.pi/agent'), { recursive: true });
+  for (const rel of ['.gemini', '.dsh', '.zcode', '.config/opencode']) {
+    await mkdir(path.join(home, rel), { recursive: true });
+  }
+  const gemini = path.join(home, '.gemini/GEMINI.md');
+  await writeFile(gemini, '手写 Gemini 指令  \n');
+  const xdgConfig = path.join(home, 'custom config');
+  const openCode = path.join(xdgConfig, 'opencode');
+  await mkdir(openCode, { recursive: true });
+  const openCodeInstructions = path.join(openCode, 'AGENTS.md');
+  const prefix = '手写 OpenCode 前言  \n\n';
+  const suffix = '\n\n手写 OpenCode 附记  \n';
+  await writeFile(openCodeInstructions, prefix + '<!-- infohub:begin old -->\n过期指令\n<!-- infohub:end -->' + suffix);
   const appData = path.join(home, 'AppData/Roaming');
   const oldPrefix = path.join(home, 'node-v1');
   const nextNodeBin = path.join(home, 'node-v2/bin');
@@ -93,7 +107,8 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   else await symlink(process.execPath, nextNode);
   const shims = path.join(home, 'shims');
   await symlink(path.dirname(process.execPath), shims, process.platform === 'win32' ? 'junction' : 'dir');
-  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: appData, PATH: [shims, process.env.PATH].join(path.delimiter), npm_config_prefix: oldPrefix, NPM_CONFIG_PREFIX: oldPrefix };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdgConfig, APPDATA: appData, PATH: [shims, process.env.PATH].join(path.delimiter), npm_config_prefix: oldPrefix, NPM_CONFIG_PREFIX: oldPrefix };
+  delete env.OPENCODE_CONFIG_DIR;
   const repo = path.resolve(import.meta.dirname, '..');
   npm(['link', '--no-audit', '--no-fund'], { cwd: repo, env, stdio: 'pipe' });
   const script = new URL('./install.mjs', import.meta.url).href;
@@ -101,18 +116,22 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   assert.equal(git.status, 0, git.stderr);
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const { installCli } = await import(${JSON.stringify(script)}); await installCli([{ root: process.argv[1], repository: "fixture", personal: true }]);`, root], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  for (const f of ['.codex/AGENTS.md', '.gemini/GEMINI.md']) {
+  for (const f of ['.codex/AGENTS.md', '.pi/agent/AGENTS.md']) {
     assert.match(await readFile(path.join(home, f), 'utf8'), new RegExp('`' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '` 是上下文层'));
   }
-  for (const f of ['.config/opencode/AGENTS.md', '.dsh/AGENTS.md', '.pi/agent/AGENTS.md', '.zcode/AGENTS.md']) {
+  const base = await readFile(path.join(repo, 'docs/InfoHub使用与接入.md'), 'utf8');
+  assert.equal(await readFile(openCodeInstructions, 'utf8'), prefix + renderResident(base, ENTRY, root).trimEnd() + suffix);
+  assert.equal(await readFile(gemini, 'utf8'), '手写 Gemini 指令  \n');
+  for (const f of ['.config/opencode/AGENTS.md', '.config/opencode/skills', '.gemini/skills',
+    '.dsh/AGENTS.md', '.dsh/skills', '.zcode/AGENTS.md', '.zcode/skills']) {
     assert.equal(existsSync(path.join(home, f)), false, f);
   }
   const installed = path.join(packagedSkill, 'node_modules');
   assert.equal(JSON.parse(await readFile(path.join(installed, 'skill-required/package.json'), 'utf8')).version, '1.0.0');
   assert.equal(existsSync(path.join(installed, 'skill-optional')), false);
-  for (const dir of ['.codex/skills', '.gemini/config/skills']) {
-    assert.equal(await realpath(path.join(home, dir, 'packaged-skill')), await realpath(packagedSkill));
-    assert.equal(await realpath(path.join(home, dir, 'infohub')), await realpath(path.join(repo, 'skill')));
+  for (const dir of [path.join(home, '.codex/skills'), path.join(home, '.pi/agent/skills'), path.join(openCode, 'skills')]) {
+    assert.equal(await realpath(path.join(dir, 'packaged-skill')), await realpath(packagedSkill));
+    assert.equal(await realpath(path.join(dir, 'infohub')), await realpath(path.join(repo, 'skill')));
   }
   assert.equal(existsSync(path.join(home, '.claude')), false, 'do not create an absent harness');
   const config = JSON.parse(await readFile(path.join(home, '.config/infohub/config.json'), 'utf8'));

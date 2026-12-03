@@ -1,13 +1,10 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { installedHarnesses } from './harnesses.mjs';
 
 export const BASE_SOURCE = 'docs/InfoHub使用与接入.md';
 const PERSONAL_SOURCE = 'AI开发工程化/个人做事与协作原则.md';
-const RESIDENT_TARGETS = [
-  '.codex/AGENTS.md', '.claude/CLAUDE.md', '.config/opencode/AGENTS.md',
-  '.gemini/GEMINI.md', '.dsh/AGENTS.md', '.pi/agent/AGENTS.md', '.zcode/AGENTS.md'
-];
 const RESIDENT_HEADING = '\n## 常驻指令\n';
 const RESIDENT_BEGIN = '<!-- infohub:begin';
 const RESIDENT_END = '<!-- infohub:end -->';
@@ -37,7 +34,11 @@ export function renderResident(markdown, personalMarkdown, personalRoot) {
 export function mergeResident(existing, block) {
   const start = existing.indexOf(RESIDENT_BEGIN);
   const end = existing.indexOf(RESIDENT_END, start);
-  if (start < 0 || end < 0) return existing ? existing.trimEnd() + '\n\n' + block : block;
+  if (start < 0 || end < 0) {
+    if (!existing) return block;
+    const separator = existing.endsWith('\n\n') ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
+    return existing + separator + block;
+  }
   return existing.slice(0, start) + block.trimEnd() + existing.slice(end + RESIDENT_END.length);
 }
 
@@ -46,9 +47,8 @@ export async function writeResident(toolRoot, userHome, personalRoot) {
   const base = await readFile(path.join(toolRoot, BASE_SOURCE), 'utf8');
   const personal = personalRoot && await readFile(path.join(personalRoot, PERSONAL_SOURCE), 'utf8');
   const text = renderResident(base, personal, personalRoot);
-  for (const rel of RESIDENT_TARGETS) {
-    const target = path.join(userHome, rel);
-    if (!existsSync(path.dirname(target))) continue;
+  for (const [directory, filename] of installedHarnesses(userHome)) {
+    const target = path.join(directory, filename);
     const existing = existsSync(target) ? await readFile(target, 'utf8') : '';
     const updated = mergeResident(existing, text);
     if (updated === existing) continue;

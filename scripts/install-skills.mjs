@@ -1,13 +1,8 @@
 import { existsSync } from 'node:fs';
 import { lstat, readlink, readdir, mkdir, symlink, readFile, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { installedHarnesses } from '../core/harnesses.mjs';
 import { npm } from './npm.mjs';
-
-const SKILL_TARGETS = [
-  ['.codex', '.codex/skills'], ['.claude', '.claude/skills'],
-  ['.config/opencode', '.config/opencode/skills'], ['.gemini', '.gemini/config/skills'],
-  ['.dsh', '.dsh/skills'], ['.pi/agent', '.pi/agent/skills'], ['.zcode', '.zcode/skills'],
-];
 
 async function linkSkill(source, target) {
   await mkdir(path.dirname(target), { recursive: true });
@@ -48,7 +43,7 @@ async function linkSkill(source, target) {
 }
 
 export async function installSkills(toolRoot, userHome, personalRoot, { installDependencies = false } = {}) {
-  const targets = SKILL_TARGETS.filter(([harness]) => existsSync(path.join(userHome, harness)));
+  const targets = installedHarnesses(userHome);
   if (!targets.length) return;
   const skills = [['infohub', path.join(toolRoot, 'skill')]];
   if (personalRoot) {
@@ -65,6 +60,6 @@ export async function installSkills(toolRoot, userHome, personalRoot, { installD
     if (installDependencies && existsSync(path.join(source, 'package-lock.json'))) {
       npm(['ci', '--ignore-scripts', '--omit=optional', '--no-audit', '--no-fund'], { cwd: source, stdio: 'inherit' });
     }
-    for (const [, directory] of targets) await linkSkill(source, path.join(userHome, directory, name));
+    for (const [directory] of targets) await linkSkill(source, path.join(directory, 'skills', name));
   }
 }

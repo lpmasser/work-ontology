@@ -13,12 +13,14 @@ for (const dir of ['core', 'cli', 'server', 'hooks', 'scripts', 'sync']) {
 // Windows cannot obtain another Git process's cwd; its conservative detector
 // pauses for any Git process. Keep independent fixtures from blocking each other.
 const home = await mkdtemp(path.join(tmpdir(), 'infohub-test-home-'));
+// Keep harness configuration overrides inside the test's temporary user directories.
+const env = { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig') };
+delete env.XDG_CONFIG_HOME;
+delete env.OPENCODE_CONFIG_DIR;
 try {
   const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=120000', ...files], {
     cwd: root, stdio: 'inherit',
-    env: {
-      ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
-    },
+    env,
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
