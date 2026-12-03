@@ -197,7 +197,7 @@ Web overview 的“卡住了”只由工作对象（work_item）上 **`via` 不�
 
 ### 深链接
 
-`/o/<ontology_id>` 与 `/f/<path>` 由前端解析；服务端静态托管返回同一个 index.html，支持中文、空格、字面百分号的 URL 编码，查询 `source` 与 `#标题` 由前端保留。`/f/` 的任一以点开头路径段仍拒绝，含 `%2e` 编码也不会绕过。对象还没同步等业务状态由前端查询后展示，SPA fallback 的 HTTP 200 不证明该对象存在。
+`/o/<ontology_id>` 与 `/f/<path>` 由当前站点的前端在该站点所服务的库内解析。服务端静态托管返回同一个 index.html，支持中文、空格、字面百分号的 URL 编码，查询 `source` 与 `#标题` 由前端保留。`/f/` 的任一以点开头路径段仍拒绝，含 `%2e` 编码也不会绕过。对象未找到等业务状态由前端查询后展示，SPA fallback 的 HTTP 200 不证明该对象存在。
 
 Web 的 find/get/around 返回的每个 Object/ObjectInfo 都增加 `url: <origin>/o/<encodeURIComponent(id)>`；overview 的工作对象及 references 也提供 url。CLI 的各库条目配置 `webUrl` 后，find/get/around 的 JSON 采用同样字段，文本和 brief 各对象处附链接；没配置不增加字段或空 url。在安装器读取的 `repositories` 列表的对应条目设置 `webUrl`。webUrl 只接受不含凭据、查询、fragment 的 HTTP(S) 基地址，尾斜杠去掉；对象 ID 按单个路径段编码。
 

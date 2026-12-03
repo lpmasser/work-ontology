@@ -80,13 +80,6 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
   }
   const origin = new URL(config.origin).origin;
   if (origin !== config.origin || !['https:', 'http:'].includes(new URL(origin).protocol)) throw new Error('origin 必须是完整且不带路径的 HTTP(S) 来源');
-  const redirectOrigin = config.objectRedirectOrigin;
-  if (redirectOrigin !== undefined) {
-    const target = new URL(redirectOrigin);
-    if (target.origin !== redirectOrigin || !['https:', 'http:'].includes(target.protocol) || redirectOrigin === origin) {
-      throw new Error('objectRedirectOrigin 必须是不同站点且不带路径的 HTTP(S) 来源');
-    }
-  }
   if (config.sessionTtlSeconds !== undefined && (!Number.isInteger(config.sessionTtlSeconds) || config.sessionTtlSeconds < 60 || config.sessionTtlSeconds > sessionTtl)) {
     throw new Error(`sessionTtlSeconds 必须在 60 到 ${sessionTtl} 之间`);
   }
@@ -133,19 +126,6 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       const url = new URL(req.url, origin), route = url.pathname;
       if (req.method === 'GET' && route === '/health') { send(res, 200, { ok: true }); return; }
       const isAPI = route === '/api' || route.startsWith('/api/');
-      const objectRoute = redirectOrigin && req.method === 'GET' && /^\/o\/([^/]+)$/.exec(route);
-      const objectSession = objectRoute && sessions.get(req);
-      if (objectSession) {
-        const root = path.join(workspaceRoot, objectSession.username);
-        if (await exists(await safePath(root, MODEL_PATH))) {
-          const { index } = await loadVault(root);
-          if (!index.objects.has(decodeURIComponent(objectRoute[1]))) {
-            res.writeHead(302, { Location: redirectOrigin + route });
-            res.end();
-            return;
-          }
-        }
-      }
       if (req.method === 'GET' && !isAPI && staticDir) { await serveStatic(staticDir, route, req, res); return; }
       if (req.method === 'GET' && route === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" });

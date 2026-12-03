@@ -120,29 +120,14 @@ async function fixture(t, twoUsers = false, withStatic = false, config = {}, pro
   const request = (url, options = {}) => fetch(base + url, { ...options, headers: { Cookie: cookie, Origin: origin, ...options.headers } });
   return { home, remote, workspace, workspaceRoot, sessionDir, settings, peer, client, app, base, cookie, request, staticDir };
 }
-test('仅已登录的个人网页把不存在的对象链接跳转到配置站点', async t => {
-  const objectRedirectOrigin = 'http://example.invalid:8099';
-  const f = await fixture(t, false, true, { objectRedirectOrigin, shared: true }, 'gitea');
-  const options = { redirect: 'manual' };
-  const missing = '/o/project-404';
+test('Gitea 登录要求仓库推送权限，副本模式由 shared 配置决定', async t => {
+  const f = await fixture(t, false, false, { shared: true }, 'gitea');
   const gitea = await fetch(f.base + '/api/auth');
   assert.deepEqual(await gitea.json(), { version: 1, provider: 'gitea', label: 'Gitea' });
   assert.equal(await value(f.workspace, ['config', 'infohub.shared']), 'true');
   const denied = await authorize(f.base, 'reader');
   assert.equal(denied.scope, 'read:user read:repository');
   assert.equal(denied.callback.headers.get('location'), '/?authError=not_member');
-
-  const anonymous = await fetch(f.base + missing, options);
-  assert.equal(anonymous.status, 200);
-  assert.equal(anonymous.headers.get('location'), null);
-
-  const existing = await f.request('/o/project-1', options);
-  assert.equal(existing.status, 200);
-  assert.equal(existing.headers.get('location'), null);
-
-  const redirected = await f.request(missing, options);
-  assert.equal(redirected.status, 302);
-  assert.equal(redirected.headers.get('location'), objectRedirectOrigin + missing);
 });
 
 const fileURL = name => `/api/file?source=workspace&path=${encodeURIComponent(name)}`;
@@ -269,7 +254,7 @@ test('optional static directory serves live assets and SPA routes while API rema
   const index = await fetch(f.base + '/');
   assert.equal(index.status, 200); assert.match(index.headers.get('content-type'), /^text\/html/);
   const html = await index.text(); assert.match(html, /Static fixture/);
-  for (const route of ['/projects/one', '/projects/one/', '/assets/missing.js', '/o/work-1', '/f/中文/100%25%20说明.md', '/f/%E4%B8%AD%E6%96%87/%E6%96%87%E6%A1%A3.md']) {
+  for (const route of ['/projects/one', '/projects/one/', '/assets/missing.js', '/o/work-1', '/o/project-404', '/f/中文/100%25%20说明.md', '/f/%E4%B8%AD%E6%96%87/%E6%96%87%E6%A1%A3.md']) {
     const response = await fetch(f.base + route); assert.equal(response.status, 200); assert.equal(await response.text(), html);
   }
   const js = await fetch(f.base + '/assets/app.js'), version = js.headers.get('etag');
