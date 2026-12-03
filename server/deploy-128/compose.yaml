@@ -17,17 +17,25 @@ services:
       - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/settings:/settings:ro"
       - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/workspaces:/workspaces"
       - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/static:/static:ro"
+      - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/sessions:/sessions"
+      - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/credentials/gitlab-oauth.json:/oauth/credentials.json:ro"
   sync:
     image: infohub-team-web
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
-    command: [node, server/deploy-128/sync.mjs]
+    command: [node, server/web-sync.mjs]
     environment:
-      INFOHUB_WEB_CONFIG: /settings/web.json
+      INFOHUB_WEB_WORKSPACES: /workspaces
       INFOHUB_SYNC_MANAGER: docker
       GIT_SSH_COMMAND: ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/credentials/known_hosts -i /credentials/id_ed25519
     volumes:
-      - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/settings:/settings:ro"
       - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/workspaces:/workspaces"
-      - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/credentials:/credentials:ro"
+      - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/credentials/id_ed25519:/credentials/id_ed25519:ro"
+      - "${INFOHUB_TEAM_HOME:-/srv/infohub-team}/credentials/known_hosts:/credentials/known_hosts:ro"
+    healthcheck:
+      test: [CMD, node, server/web-sync-health.mjs]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

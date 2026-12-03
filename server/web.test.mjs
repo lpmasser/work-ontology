@@ -5,7 +5,8 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promis
 import { tmpdir, hostname, userInfo } from 'node:os';
 import path from 'node:path';
 import { createWebServer } from './web.mjs';
-import { hashPassword } from './web-auth.mjs';
+import { Sessions } from './web-auth.mjs';
+import { runWebSync } from './web-sync.mjs';
 import { Client } from '../sync/client.mjs';
 import { git, value, save, sha256 } from '../sync/git.mjs';
 import { withWorkspaceLock } from '../sync/workspace-lock.mjs';
@@ -14,10 +15,58 @@ import { run } from '../core/process.mjs';
 const origin = 'http://localhost';
 const original = Buffer.from('\uFEFF---\r\n# comment\r\nunknown: "value"\r\nblock: |\r\n  untouched\r\n---\r\n你好 café\r\n');
 const evidence = (scenario, data) => console.log(JSON.stringify({ scenario, ...data }));
-async function fixture(t, twoUsers = false, withStatic = false, config = {}) {
+async function mockPlatform(t, provider) {
+  const users = new Map([['lpmasser', 1], ['second', 2], ['alice.dev', 3], ['reader', 4]]);
+  const upstream = http.createServer(async (req, res) => {
+    const route = req.url;
+    const gitlab = provider === 'gitlab';
+    const reply = (status, data) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+    if (req.method === 'POST' && route === (gitlab ? '/oauth/token' : '/login/oauth/access_token')) {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const form = new URLSearchParams(body);
+      if (form.get('grant_type') !== 'authorization_code' || form.get('client_secret') !== 'fixture-secret'
+        || form.get('redirect_uri') !== origin + '/api/auth/callback') return reply(400, {});
+      return reply(200, { access_token: form.get('code'), refresh_token: 'never-persist' });
+    }
+    const accessToken = req.headers.authorization?.slice('Bearer '.length);
+    const changed = accessToken === 'alice-profile-updated';
+    const username = changed ? 'alice.dev' : accessToken;
+    const id = users.get(username);
+    if (route === (gitlab ? '/api/v4/user' : '/api/v1/user')) {
+      if (!id) return reply(401, {});
+      const name = changed ? 'Alice Updated' : username === 'alice.dev' ? 'Alice Example' : username;
+      const account = { id, username, login: username, name, full_name: name, email: username + '@account.test' };
+      return reply(200, gitlab ? { ...account, commit_email: changed ? 'alice.updated@commit.test' : username + '@commit.test' } : account);
+    }
+    if (gitlab && route === '/api/v4/projects/8568/members/all/' + id) return reply(200, { id, access_level: id === 4 ? 20 : 30 });
+    if (!gitlab && route === '/api/v1/repos/lpmasser/InfoHub') return reply(200, { permissions: { push: id !== 4 } });
+    return reply(404, {});
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  return 'http://127.0.0.1:' + upstream.address().port;
+}
+
+async function authorize(base, username, { popup = false, destination = '/', denied = false } = {}) {
+  const query = new URLSearchParams({ return: destination, ...(popup ? { popup: '1' } : {}) });
+  const start = await fetch(base + '/api/auth/start?' + query, { redirect: 'manual' });
+  assert.equal(start.status, 302);
+  const url = new URL(start.headers.get('location'));
+  assert.equal(url.origin, 'https://platform.test');
+  const parameters = new URLSearchParams({ state: url.searchParams.get('state'), ...(denied ? { error: 'access_denied' } : { code: username }) });
+  const callback = await fetch(base + '/api/auth/callback?' + parameters, {
+    redirect: 'manual', headers: { Cookie: start.headers.get('set-cookie').split(';')[0] },
+  });
+  const cookie = callback.headers.getSetCookie().find(value => value.startsWith('infohub_session='))?.split(';')[0];
+  return { callback, cookie, scope: url.searchParams.get('scope') };
+}
+
+async function fixture(t, twoUsers = false, withStatic = false, config = {}, provider = 'gitlab') {
   const home = await mkdtemp(path.join(tmpdir(), 'infohub-web-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const remote = path.join(home, 'remote.git'), workspace = path.join(home, 'workspace'), peer = path.join(home, 'peer');
+  const remote = path.join(home, 'remote.git'), workspaceRoot = path.join(home, 'workspaces');
+  const workspace = path.join(workspaceRoot, 'lpmasser'), peer = path.join(home, 'peer');
   await git(home, ['init', '--bare', '--initial-branch=main', remote]);
   await git(home, ['clone', remote, workspace]);
   await git(workspace, ['config', 'user.name', 'Fixture']); await git(workspace, ['config', 'user.email', 'fixture@test.local']);
@@ -38,14 +87,11 @@ async function fixture(t, twoUsers = false, withStatic = false, config = {}) {
   await git(peer, ['config', 'user.name', 'Peer']); await git(peer, ['config', 'user.email', 'peer@test.local']);
   await save(path.join(workspace, '.git/infohub-sync/config.json'), { workspaceLock: true, identity: { user: 'lpmasser', machine: '网页/netcup' }, idleSeconds: 3600, draftSeconds: .1, fetchSeconds: .1 });
   const client = await Client.open(workspace); await client.tick();
-  const password = 'test-only-password', passwordHash = await hashPassword(password);
-  const users = [{ username: 'lpmasser', passwordHash, workspace }];
   if (twoUsers) {
-    const second = path.join(home, 'second');
+    const second = path.join(workspaceRoot, 'second');
     await git(home, ['clone', remote, second]);
     await save(path.join(second, '.git/infohub-sync/config.json'), { workspaceLock: true });
     await writeFile(path.join(second, 'private.txt'), 'second user only');
-    users.push({ username: 'second', passwordHash, workspace: second });
   }
   let staticDir;
   if (withStatic) {
@@ -54,21 +100,37 @@ async function fixture(t, twoUsers = false, withStatic = false, config = {}) {
     await writeFile(path.join(staticDir, 'assets/app.js'), 'console.log("version one");\n');
     await writeFile(path.join(staticDir, 'assets/app.css'), 'body { color: blue; }\n');
   }
-  const app = await createWebServer({ version: 1, origin, users, ...(staticDir ? { staticDir } : {}), ...config }, { eventIntervalMs: 100 });
+  const credentialsFile = path.join(home, 'credentials.json');
+  await save(credentialsFile, { clientId: 'fixture-id', clientSecret: 'fixture-secret' });
+  const apiOrigin = await mockPlatform(t, provider);
+  const sessionDir = path.join(home, 'sessions');
+  const settings = {
+    version: 1, origin, shared: false, workspaceRoot, sessionDir, repository: remote, machine: '网页/netcup',
+    oauth: { provider, browserOrigin: 'https://platform.test', apiOrigin, project: provider === 'gitlab' ? 8568 : 'lpmasser/InfoHub', credentialsFile },
+    ...(staticDir ? { staticDir } : {}), ...config,
+  };
+  const app = await createWebServer(settings, { eventIntervalMs: 100 });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => app.close());
   const base = `http://127.0.0.1:${app.server.address().port}`;
-  const login = await fetch(`${base}/api/login`, { method: 'POST', headers: { Origin: origin }, body: JSON.stringify({ username: 'lpmasser', password }) });
-  assert.equal(login.status, 200);
-  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const { callback, cookie } = await authorize(base, 'lpmasser');
+  assert.equal(callback.status, 302);
+  assert.equal(callback.headers.get('location'), '/');
+  assert.ok(cookie);
   const request = (url, options = {}) => fetch(base + url, { ...options, headers: { Cookie: cookie, Origin: origin, ...options.headers } });
-  return { home, remote, workspace, peer, client, app, base, cookie, request, staticDir };
+  return { home, remote, workspace, workspaceRoot, sessionDir, settings, peer, client, app, base, cookie, request, staticDir };
 }
 test('仅已登录的个人网页把不存在的对象链接跳转到配置站点', async t => {
   const objectRedirectOrigin = 'http://example.invalid:8099';
-  const f = await fixture(t, false, true, { objectRedirectOrigin });
+  const f = await fixture(t, false, true, { objectRedirectOrigin, shared: true }, 'gitea');
   const options = { redirect: 'manual' };
   const missing = '/o/project-404';
+  const gitea = await fetch(f.base + '/api/auth');
+  assert.deepEqual(await gitea.json(), { version: 1, provider: 'gitea', label: 'Gitea' });
+  assert.equal(await value(f.workspace, ['config', 'infohub.shared']), 'true');
+  const denied = await authorize(f.base, 'reader');
+  assert.equal(denied.scope, 'read:user read:repository');
+  assert.equal(denied.callback.headers.get('location'), '/?authError=not_member');
 
   const anonymous = await fetch(f.base + missing, options);
   assert.equal(anonymous.status, 200);
@@ -166,12 +228,13 @@ test('SSE sees actual sync fast-forward; stale browser save loses no remote byte
 
 test('authentication, path boundary, full text and JSON query parity with CLI', async t => {
   const f = await fixture(t, true);
-  const secondLogin = await fetch(f.base + '/api/login', { method: 'POST', headers: { Origin: origin }, body: JSON.stringify({ username: 'second', password: 'test-only-password' }) });
-  const secondCookie = secondLogin.headers.get('set-cookie').split(';')[0];
+  const { cookie: secondCookie } = await authorize(f.base, 'second');
   assert.equal(await (await fetch(f.base + fileURL('private.txt'), { headers: { Cookie: secondCookie } })).text(), 'second user only');
   assert.equal((await f.request(fileURL('private.txt') + '&username=second&workspace=' + encodeURIComponent(path.join(f.home, 'second')))).status, 404);
   assert.equal((await fetch(f.base + '/api/tree?source=workspace')).status, 401);
-  assert.equal((await fetch(f.base + '/api/login', { method: 'POST', headers: { Origin: origin }, body: JSON.stringify({ username: 'lpmasser', password: 'wrong' }) })).status, 401);
+  const reader = await authorize(f.base, 'reader');
+  assert.equal(reader.callback.headers.get('location'), '/?authError=not_member');
+  assert.equal(reader.cookie, undefined);
   assert.equal((await f.request(fileURL('raw.txt'), { method: 'PUT', headers: { Origin: 'https://other.example', 'If-None-Match': '*' }, body: 'bad' })).status, 403);
   for (const name of ['.git/config', '../secret', 'docs/../../secret', 'C:\\secret']) assert.equal((await f.request(fileURL(name))).status, 400);
   if (process.platform !== 'win32') {
@@ -301,4 +364,78 @@ test('omitting staticDir retains the placeholder and non-root 404', async t => {
   const f = await fixture(t);
   const root = await fetch(f.base + '/'); assert.equal(root.status, 200); assert.match(await root.text(), /Web API/);
   assert.equal((await fetch(f.base + '/projects/one')).status, 404);
+});
+
+test('platform login preserves the callback contract, discovers a new workspace, and publishes as the platform user', async t => {
+  const abort = new AbortController();
+  let syncing;
+  t.after(async () => { abort.abort(); await syncing; });
+  const f = await fixture(t);
+  const response = await fetch(f.base + '/api/auth');
+  assert.deepEqual(await response.json(), { version: 1, provider: 'gitlab', label: 'GitLab' });
+  assert.equal((await fetch(f.base + '/api/auth/start?return=//elsewhere.test/')).status, 400);
+  const expiredPopup = await fetch(f.base + '/api/auth/callback?state=' + '0'.repeat(64) + '.p');
+  assert.match(await expiredPopup.text(), /"ok":false,"error":"failed"/);
+  const denied = await authorize(f.base, 'alice.dev', { popup: true, denied: true });
+  assert.match(await denied.callback.text(), /"ok":false,"error":"denied"/);
+  const providerDenied = await authorize(f.base, 'reader', { popup: true });
+  assert.match(await providerDenied.callback.text(), /"ok":false,"error":"not_member"/);
+  const logged = await authorize(f.base, 'alice.dev', { popup: true });
+  assert.equal(logged.scope, 'read_api');
+  assert.ok(logged.cookie);
+  assert.match(await logged.callback.text(), /postMessage\(\{"type":"infohub-auth","ok":true\}, "http:\/\/localhost"\)/);
+  const sessionCookie = logged.callback.headers.getSetCookie().find(value => value.startsWith('infohub_session='));
+  assert.match(sessionCookie, /HttpOnly; SameSite=Lax; Max-Age=15552000/);
+  const root = path.join(f.workspaceRoot, 'alice.dev');
+  assert.equal(await value(root, ['config', 'infohub.shared']), 'false');
+  const health = workspaceRoot => run(process.execPath, ['server/web-sync-health.mjs'], {
+    env: { INFOHUB_WEB_WORKSPACES: workspaceRoot }, allowFailure: true,
+  });
+  const empty = path.join(f.home, 'empty');
+  await mkdir(empty);
+  assert.equal((await health(empty)).code, 0);
+  assert.equal((await health(f.workspaceRoot)).code, 1);
+  const syncFile = path.join(root, '.git/infohub-sync/config.json');
+  await save(syncFile, { ...JSON.parse(await readFile(syncFile, 'utf8')), fetchSeconds: .15, draftSeconds: .15, idleSeconds: .3 });
+  syncing = runWebSync(f.workspaceRoot, abort, 100);
+  const request = (url, options = {}) => f.request(url, { ...options, headers: { Cookie: logged.cookie, ...options.headers } });
+  async function checkUntil(step) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const result = await step();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail('timed out waiting for workspace sync');
+  }
+  const document = fileURL('docs/project.md');
+  const initial = await checkUntil(async () => {
+    const res = await request(document);
+    if (res.status === 200) return res;
+    assert.equal(res.status, 503);
+    await res.arrayBuffer();
+  });
+  assert.equal((await health(f.workspaceRoot)).code, 0);
+  const refreshed = await authorize(f.base, 'alice-profile-updated');
+  assert.ok(refreshed.cookie);
+  assert.equal(await value(root, ['config', 'user.name']), 'Alice Updated');
+  assert.equal(await value(root, ['config', 'user.email']), 'alice.updated@commit.test');
+  const body = (await initial.text()) + '\nPlatform edit\n';
+  await checkUntil(async () => {
+    const res = await request(document, { method: 'PUT', body, headers: { 'If-Match': initial.headers.get('etag') } });
+    const data = await res.json();
+    if (res.status === 200) return true;
+    assert.equal(data.error.code, 'WORKSPACE_BUSY');
+  });
+  assert.equal(await checkUntil(async () => {
+    const author = await value(f.remote, ['show', '-s', '--format=%an <%ae>', 'main']);
+    return author.startsWith('Alice Updated') && author;
+  }), 'Alice Updated <alice.updated@commit.test>');
+  const reopened = await createWebServer(f.settings);
+  await new Promise(resolve => reopened.server.listen(0, '127.0.0.1', resolve));
+  t.after(() => reopened.close());
+  const newBase = 'http://127.0.0.1:' + reopened.server.address().port;
+  assert.equal((await fetch(newBase + '/api/session', { headers: { Cookie: logged.cookie } })).status, 200);
+  assert.equal(await new Sessions(f.sessionDir).revoke('alice.dev'), 2);
+  assert.equal((await fetch(newBase + '/api/session', { headers: { Cookie: logged.cookie } })).status, 401);
 });

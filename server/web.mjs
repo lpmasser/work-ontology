@@ -3,14 +3,16 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { configureRuntime } from '../core/runtime.mjs';
-import { loadVault } from '../core/vault.mjs';
+import { loadVault, MODEL_PATH } from '../core/vault.mjs';
 import { buildOverview } from '../core/overview.mjs';
 import { queryFind, queryGet, queryAround } from '../core/query.mjs';
 import { parseAnnotationFiles, parseAnnotationFile, annotatesDocument, documentObjectId, displayText, locate, serializeAnnotation, newAnnotationId, annotationPath } from '../core/annotations.mjs';
 import { requestPublish, awaitPublish } from '../sync/annotation-publish.mjs';
 import { status } from '../sync/command.mjs';
-import { exists, value } from '../sync/git.mjs';
-import { Sessions, validHash, validUsername } from './web-auth.mjs';
+import { exists } from '../sync/git.mjs';
+import { Sessions, sessionTtl } from './web-auth.mjs';
+import { PlatformLogin } from './web-oauth.mjs';
+import { prepareWorkspace } from './web-workspaces.mjs';
 import { Files, HttpError, etag, contentType, safePath, filePath } from './web-files.mjs';
 import { WorkspaceEvents } from './web-events.mjs';
 import { serveStatic } from './web-static.mjs';
@@ -72,7 +74,10 @@ function treeEntries(files) {
 }
 
 export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) {
-  if (config.version !== 1 || !Array.isArray(config.users) || !config.users.length) throw new Error('Web 配置需要 version: 1 和非空 users');
+  if (config.version !== 1 || typeof config.shared !== 'boolean' || !path.isAbsolute(config.workspaceRoot || '') || !path.isAbsolute(config.sessionDir || '')
+    || typeof config.repository !== 'string' || !config.repository || typeof config.machine !== 'string' || !config.machine.trim()) {
+    throw new Error('Web 配置需要 version: 1、布尔 shared、绝对 workspaceRoot 和 sessionDir、repository 和 machine');
+  }
   const origin = new URL(config.origin).origin;
   if (origin !== config.origin || !['https:', 'http:'].includes(new URL(origin).protocol)) throw new Error('origin 必须是完整且不带路径的 HTTP(S) 来源');
   const redirectOrigin = config.objectRedirectOrigin;
@@ -82,32 +87,38 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       throw new Error('objectRedirectOrigin 必须是不同站点且不带路径的 HTTP(S) 来源');
     }
   }
-  if (config.sessionTtlSeconds !== undefined && (!Number.isFinite(config.sessionTtlSeconds) || config.sessionTtlSeconds < 60 || config.sessionTtlSeconds > 604800)) throw new Error('sessionTtlSeconds 必须在 60 到 604800 之间');
-  const users = [], roots = new Set(), names = new Set();
-  for (const entry of config.users) {
-    if (!validUsername(entry.username) || !validHash(entry.passwordHash) || !path.isAbsolute(entry.workspace || '')) throw new Error('用户需要有效 username、scrypt passwordHash 和绝对 workspace');
-    const workspace = await realpath(entry.workspace);
-    if (names.has(entry.username) || [...roots].some(r => r === workspace || r.startsWith(workspace + path.sep) || workspace.startsWith(r + path.sep))) throw new Error('用户和工作区必须唯一且不能嵌套');
-    if (!(await stat(path.join(workspace, '.git'))).isDirectory()) throw new Error('Web 工作区必须是普通 Git clone');
-    const syncConfig = JSON.parse(await readFile(path.join(workspace, '.git/infohub-sync/config.json'), 'utf8'));
-    if (syncConfig.workspaceLock !== true) throw new Error('Web 工作区必须先配置 workspaceLock: true');
-    const shared = await value(workspace, ['config', '--type=bool', '--default=false', '--get', 'infohub.shared']) === 'true';
-    roots.add(workspace); names.add(entry.username); users.push({ ...entry, workspace, shared });
+  if (config.sessionTtlSeconds !== undefined && (!Number.isInteger(config.sessionTtlSeconds) || config.sessionTtlSeconds < 60 || config.sessionTtlSeconds > sessionTtl)) {
+    throw new Error(`sessionTtlSeconds 必须在 60 到 ${sessionTtl} 之间`);
   }
+  const login = await PlatformLogin.open(config.oauth, origin);
+  const workspaceRoot = await realpath(config.workspaceRoot);
+  const sessions = new Sessions(config.sessionDir, { ttlSeconds: config.sessionTtlSeconds, secure: origin.startsWith('https:') });
+  await sessions.open();
+  const sessionDir = await realpath(config.sessionDir);
+  const overlaps = (first, second) => first === second || first.startsWith(second + path.sep) || second.startsWith(first + path.sep);
+  if (overlaps(workspaceRoot, sessionDir)) throw new Error('会话目录与工作区目录必须独立');
   let staticDir;
   if (config.staticDir !== undefined) {
-    if (typeof config.staticDir !== 'string' || !path.isAbsolute(config.staticDir)) throw new Error('staticDir 必须是绝对目录路径');
+    if (!path.isAbsolute(config.staticDir)) throw new Error('staticDir 必须是绝对目录路径');
     staticDir = await realpath(config.staticDir);
-    if (!(await stat(staticDir)).isDirectory() || [...roots].some(root => root === staticDir || root.startsWith(staticDir + path.sep) || staticDir.startsWith(root + path.sep))) throw new Error('静态目录必须独立于所有用户工作区');
-  }
-  const sessions = new Sessions(users, { ttlSeconds: config.sessionTtlSeconds, secure: origin.startsWith('https:') });
-  const workspaces = new Map();
-  try {
-    for (const user of users) {
-      const files = new Files(user.workspace), events = new WorkspaceEvents(files, sessions, eventIntervalMs);
-      workspaces.set(user.username, { files, events }); await events.start();
+    if (!(await stat(staticDir)).isDirectory() || overlaps(workspaceRoot, staticDir) || overlaps(sessionDir, staticDir)) {
+      throw new Error('静态目录必须独立于工作区和会话目录');
     }
-  } catch (error) { await Promise.all([...workspaces.values()].map(w => w.events.close())); throw error; }
+  }
+  const { shared } = config;
+  const workspaces = new Map();
+  function workspace(username) {
+    if (!workspaces.has(username)) {
+      const files = new Files(path.join(workspaceRoot, username));
+      const events = new WorkspaceEvents(files, sessions, eventIntervalMs);
+      const ready = events.start().then(() => ({ files, events })).catch(error => {
+        workspaces.delete(username);
+        throw error;
+      });
+      workspaces.set(username, ready);
+    }
+    return workspaces.get(username);
+  }
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -125,13 +136,14 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       const objectRoute = redirectOrigin && req.method === 'GET' && /^\/o\/([^/]+)$/.exec(route);
       const objectSession = objectRoute && sessions.get(req);
       if (objectSession) {
-        const { files } = workspaces.get(objectSession.user.username);
-        await safePath(files.root, 'ontology/ontology.json');
-        const { index } = await loadVault(files.root);
-        if (!index.objects.has(decodeURIComponent(objectRoute[1]))) {
-          res.writeHead(302, { Location: redirectOrigin + route });
-          res.end();
-          return;
+        const root = path.join(workspaceRoot, objectSession.username);
+        if (await exists(await safePath(root, MODEL_PATH))) {
+          const { index } = await loadVault(root);
+          if (!index.objects.has(decodeURIComponent(objectRoute[1]))) {
+            res.writeHead(302, { Location: redirectOrigin + route });
+            res.end();
+            return;
+          }
         }
       }
       if (req.method === 'GET' && !isAPI && staticDir) { await serveStatic(staticDir, route, req, res); return; }
@@ -141,20 +153,33 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       }
       if (!isAPI) throw new HttpError(404, 'NOT_FOUND', '接口不存在');
       if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== origin) throw new HttpError(403, 'ORIGIN_REJECTED', '写请求需要匹配的 Origin');
-      if (route === '/api/login' && req.method === 'POST') {
-        const { username, password } = await jsonBody(req);
-        if (typeof username !== 'string' || username.length > 64 || typeof password !== 'string' || password.length > 1024) throw new HttpError(400, 'INVALID_LOGIN', '用户名或密码格式无效');
-        const login = await sessions.login(username, password, req.socket.remoteAddress);
-        if (!login.user) throw new HttpError(login.limited ? 429 : 401, login.limited ? 'LOGIN_RATE_LIMITED' : 'INVALID_CREDENTIALS', login.limited ? '登录尝试过多，请稍后重试' : '用户名或密码错误');
-        send(res, 200, { version: 1, username: login.user.username, expiresAt: new Date(login.expires).toISOString() }, { 'Set-Cookie': login.cookie }); return;
+      if (req.method === 'GET' && route === '/api/auth') { send(res, 200, login.discovery()); return; }
+      if (req.method === 'GET' && route === '/api/auth/start') { login.start(url, res); return; }
+      if (req.method === 'GET' && route === '/api/auth/callback') {
+        const attempt = login.attempt(req, url);
+        const code = url.searchParams.get('code');
+        let error = 'failed', cookie;
+        if (attempt && url.searchParams.get('error') === 'access_denied') error = 'denied';
+        else if (attempt && code) {
+          try {
+            const identity = await login.account(code);
+            if (!identity || !await prepareWorkspace(workspaceRoot, identity, { repository: config.repository, shared, machine: config.machine })) {
+              error = 'not_member';
+            } else {
+              cookie = await sessions.create(identity.username);
+              error = null;
+            }
+          } catch (cause) { console.error(`infohub-web: OAuth 登录失败：${cause.message}`); }
+        }
+        login.respond(res, url, attempt, error, cookie); return;
       }
       const session = sessions.get(req);
       if (!session) throw new HttpError(401, 'UNAUTHENTICATED', '请登录');
-      const { files, events } = workspaces.get(session.user.username);
-      if (route === '/api/session' && req.method === 'GET') { send(res, 200, { version: 1, username: session.user.username, expiresAt: new Date(session.expires).toISOString() }); return; }
-      if (route === '/api/logout' && req.method === 'POST') { send(res, 200, { version: 1, ok: true }, { 'Set-Cookie': sessions.logout(req) }); return; }
-      if (session.user.shared && !await exists(await safePath(files.root, 'ontology/ontology.json'))) {
-        throw new HttpError(503, 'SOURCE_UNAVAILABLE', '共享库尚未初始化，等待发布含本体模型的 main');
+      if (route === '/api/session' && req.method === 'GET') { send(res, 200, { version: 1, username: session.username, expiresAt: new Date(session.expires).toISOString() }); return; }
+      if (route === '/api/logout' && req.method === 'POST') { send(res, 200, { version: 1, ok: true }, { 'Set-Cookie': await sessions.logout(req) }); return; }
+      const { files, events } = await workspace(session.username);
+      if (!await exists(await safePath(files.root, MODEL_PATH))) {
+        throw new HttpError(503, 'SOURCE_UNAVAILABLE', shared ? '共享库尚未初始化，等待发布含本体模型的 main' : '个人库正在初始化，等待同步 main');
       }
       if (route === '/api/events' && req.method === 'GET') { events.subscribe(req, res); return; }
       if (route === '/api/sources' && req.method === 'GET') { send(res, 200, { version: 1, sources: await files.listSources(await status(files.root)) }); return; }
@@ -163,7 +188,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       if (['/api/overview', '/api/sync/status', '/api/find', '/api/get', '/api/around'].includes(route) && req.method === 'GET') {
         onlyWorkspace(source);
         if (route === '/api/sync/status') { send(res, 200, await status(files.root)); return; }
-        await safePath(files.root, 'ontology/ontology.json');
+        await safePath(files.root, MODEL_PATH);
         try {
           const vault = await loadVault(files.root);
           const output = route === '/api/overview' ? buildOverview(vault.index, new Date(), { webUrl: origin }) : route === '/api/find' ? queryFind(vault, url.searchParams.getAll('arg'), { webUrl: origin }).snapshot
@@ -193,7 +218,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
         const text = decodeText(await files.read({ source: 'workspace', commit: null }, input.path));
         const optional = key => input[key] === undefined || typeof input[key] === 'string';
         if (typeof input.content !== 'string' || !optional('quote') || !optional('prefix') || !optional('suffix')) throw new HttpError(400, 'INVALID_ANNOTATION', 'content 必填，quote、prefix、suffix 须是文字');
-        const now = new Date(), id = newAnnotationId(now), username = session.user.username;
+        const now = new Date(), id = newAnnotationId(now), username = session.username;
         const fileText = serializeAnnotation({ target: documentObjectId(text) ?? input.path, quote: input.quote, prefix: input.prefix, suffix: input.suffix, author: username, via: 'web', created: now.toISOString(), content: input.content });
         const { annotation, issues } = parseAnnotationFile(fileText, annotationPath(id));
         if (!annotation) throw new HttpError(400, 'INVALID_ANNOTATION', issues[0].message);
@@ -202,7 +227,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       }
       if (route === '/api/annotations' && req.method === 'DELETE') {
         onlyWorkspace(source);
-        const id = url.searchParams.get('id'), username = session.user.username;
+        const id = url.searchParams.get('id'), username = session.username;
         // Published annotations (main) and ones already fast-forwarded into this clone.
         const main = await files.source('main').catch(error => { if (error.status === 404) return null; throw error; });
         const sources = [{ source: 'workspace', commit: null }, ...main ? [main] : []];
@@ -216,7 +241,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
         const relative = url.searchParams.get('path'), bytes = await files.read(selected, relative), text = decodeText(bytes);
         const shown = displayText(text), document = { path: relative, objectId: documentObjectId(text) };
         const { annotations } = parseAnnotationFiles(await files.annotationFiles(selected));
-        const own = annotation => source === 'workspace' && annotation.via === 'web' && annotation.author === session.user.username;
+        const own = annotation => source === 'workspace' && annotation.via === 'web' && annotation.author === session.username;
         send(res, 200, { version: 1, ...selected, path: relative, base: etag(bytes),
           annotations: annotations.filter(annotation => annotatesDocument(annotation, document)).map(annotation => annotationView(annotation, shown, own(annotation))) });
         return;
@@ -260,7 +285,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
   return {
     server,
     async close() {
-      await Promise.all([...workspaces.values()].map(w => w.events.close()));
+      await Promise.all([...workspaces.values()].map(async ready => (await ready).events.close()));
       server.closeIdleConnections();
       await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     },

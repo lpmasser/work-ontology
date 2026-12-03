@@ -4,9 +4,9 @@
 
 ## 通用约定
 
-- JSON 请求/响应使用 UTF-8。除文件读取和 SSE 外，响应为 `application/json; charset=utf-8`，包含数字 `version`。客户端须检查版本，未知版本提示升级，不能当成空数据。
+- JSON 请求/响应使用 UTF-8。JSON 响应为 `application/json; charset=utf-8`，包含数字 `version`。客户端须检查版本，未知版本提示升级，不能当成空数据。
 - 浏览器与 API 同源；没有跨源 CORS。`fetch` 可使用默认的同源 cookie 策略，显式设 `credentials: 'same-origin'` 也可。每个 POST、PUT、DELETE 请求都要求 `Origin` 精确等于服务器配置的 `origin`。浏览器会自动提供；脚本客户端必须提供。
-- 用户名和工作区由会话决定；请求不能指定其他用户或根目录。所有 `/api` 和 `/api/` 路径均需有效会话，只有 `POST /api/login` 例外。`GET /health`、静态前端与未配置静态目录的占位 `/` 不需会话。
+- 用户名和工作区由会话决定；请求不能指定其他用户或根目录。除 `GET /api/auth`、`GET /api/auth/start` 和 `GET /api/auth/callback` 外，所有 API 均需有效会话。`GET /health`、静态前端与未配置静态目录的占位 `/` 不需会话。
 - 读来源参数 `source` 必填：`workspace`、`main`、`draft:<id>`。`/api/session`、`/api/sources`、`/api/events` 是会话级接口，无需 `source`。
 - `workspace` 是此用户的普通 Git clone，可读写；`main`、草稿只读。它们来自该 clone 后台同步 fetch 的私有引用 `refs/infohub/remote/*`，不是直接读取其他用户的工作目录。更新速度由同步周期决定，刚上传的草稿在下一次 fetch 后出现。
 - 非 workspace 文件读取响应的 `commit` 标识该次请求冻结的 Git 提交。不同请求间来源可能前进；某份草稿被清理后再次读取会 404。
@@ -26,13 +26,12 @@
 | HTTP | code / 含义 |
 | --- | --- |
 | 400 | `SOURCE_REQUIRED`、`INVALID_PATH`、`INVALID_JSON`、`INVALID_VERSION`、`QUERY_ERROR`、`INVALID_SEARCH` 等输入错误 |
-| 401 | `UNAUTHENTICATED` / 会话缺失、过期；`INVALID_CREDENTIALS` / 登录失败 |
+| 401 | `UNAUTHENTICATED` / 会话缺失、过期 |
 | 403 | `ORIGIN_REJECTED` / 写请求来源不匹配；`READ_ONLY_SOURCE` / 修改只读来源；`UNSAFE_PATH` / 符号链接 |
 | 404 | `FILE_NOT_FOUND`、`SOURCE_NOT_FOUND`、`NOT_FOUND` |
 | 409 | `VERSION_CONFLICT`，`currentVersion` 为当前 ETag；文件已不存在时为 `null`。当前 ETag 非空时也放在响应头 |
 | 413 | `BODY_TOO_LARGE` / 文件写入超过 32 MiB，JSON 请求超过 16 KiB |
 | 428 | `VERSION_REQUIRED` / 写、删、移缺少版本条件 |
-| 429 | `LOGIN_RATE_LIMITED` / 同一连接地址和用户名一分钟内失败 10 次，稍后重试 |
 | 503 | `WORKSPACE_BUSY` / 工作区被同步或 Git 操作占用，稍后重试；`SOURCE_UNAVAILABLE` / Git 读取暂时失败或共享库尚未初始化，见 `message` |
 | 500 | 服务器读取/内部错误，不返回本机路径或秘密。保留用户正在编辑的内容并展示错误 |
 
@@ -40,23 +39,35 @@
 
 ## 登录与会话
 
-### `POST /api/login`
+### `GET /api/auth`
 
-```json
-{"username":"alice","password":"用户输入的密码"}
-```
+200 `{"version":1,"provider":"gitlab","label":"GitLab"}` 或
+`{"version":1,"provider":"gitea","label":"Gitea"}`。按钮显示 `label`。
 
-成功 200：
+### `GET /api/auth/start?return=<站内路径>[&popup=1]`
 
-```json
-{"version":1,"username":"alice","expiresAt":"2026-11-09T12:00:00.000Z"}
-```
+302 到平台授权页。使用 `URLSearchParams` 编码 `return`，默认回 `/`。
+浏览器通过同站发起导航。编辑过程中重新登录时，用 `popup=1` 在保持 opener 的弹窗中打开。
 
-设置 `infohub_session` cookie：`HttpOnly; SameSite=Strict; Path=/`；HTTPS 配置另加 `Secure`。会话默认有效 24 小时，固定到期，不滑动续期。令牌只存服务端内存中的哈希；服务重启会注销全部会话。用户名区分大小写。登录错误不会区分用户名不存在与密码错误。失败记录最多保留 1000 个地址/用户名组合；满额时新失败记录淘汰最早插入的记录，不阻止其他组合尝试登录。
+### `GET /api/auth/callback`
+
+服务端仅在回调中使用平台令牌，核验登录人有项目推送权限。GitLab 要求 Developer
+及以上，Gitea 要求仓库的 `permissions.push`。服务端随后丢弃令牌。
+
+普通授权成功后设会话 cookie，302 到 `return`；失败时 302 到
+`/?authError=<not_member|denied|failed>`。弹窗模式返回 200 HTML，向同站 opener 发
+`postMessage({ type: "infohub-auth", ok: true })` 或
+`postMessage({ type: "infohub-auth", ok: false, error })` 后关闭。opener 校验事件来源和站点，
+收到成功后调用 `GET /api/session` 恢复当前编辑。失败码分别表示没有推送权限、拒绝授权和其他登录失败。
+
+Cookie `infohub_session` 为 `HttpOnly; SameSite=Lax; Path=/`；HTTPS 站点附 `Secure`。
+默认固定 180 天到期。持久目录保留会话摘要和到期时间，容器重建后继续有效。
+移除平台成员时，管理员同时运行清理该账号会话的命令。
 
 ### `GET /api/session`
 
-200 形状与登录成功相同；401 时显示登录界面。
+200 `{"version":1,"username":"alice","expiresAt":"2026-12-03T12:00:00.000Z"}`。
+会话缺失或失效时返回 401。
 
 ### `POST /api/logout`
 
@@ -311,48 +322,26 @@ files 事件覆盖 HTTP 写入、外部文件变更以及同一后台同步的 G
 - JS、CSS、HTML、字体、WASM、图片等按扩展名提供 Content-Type，响应有 `nosniff`、原字节 ETag、`Cache-Control: no-cache`；客户端可用 If-None-Match 得到 304。静态资源不附加文档内容接口的 sandbox CSP，以便前端脚本正常运行。
 - 禁止隐藏路径、反斜杠、穿越目录与符号链接。没有 `index.html` 且请求也没有对应文件时返回 404，明确表示产物未部署。
 
-netcup 已配置 `staticDir: "/server/data/infohub-web/static"`，同名宿主机目录只读挂入 Web 容器；不会挂进同步容器。批次 2 在前端仓库执行浏览器构建，将输出目录中的 **index.html 和 assets 等内容** 上传到该宿主目录（不要多套一层 dist）。构建产物目录和文件至少应允许容器 UID 1000 读取/遍历，通常目录 0755、文件 0644。使用 Netcatty SSH/SFTP 操作，凭据方式见 server 仓库约定。
+前端从独立仓库构建。将输出目录内的 index.html 和静态资源放入 `staticDir`，文件及路径须允许 Web 容器用户读取与遍历。
 
 部署产物无需重建镜像或重启容器。先上传带内容哈希的新资源，最后通过同一目录下的临时文件 rename 更新 `index.html`；回退 SPA 路由和新资源随下一次请求立即生效。保持宿主机 static 目录本身不变（不要替换目录 inode），并保留仍可能被已打开页面引用的旧哈希资源，确认无需回退后再清理。初次未放前端时已有占位 index.html，可由真实构建入口替换。
 
 ## 服务配置与运行
 
-`INFOHUB_WEB_CONFIG` 指向权限受限的 JSON 文件：
+`INFOHUB_WEB_CONFIG` 指向 Web 配置 JSON。必填布尔字段 `shared` 表示所服务的库是否为共享库，与 `oauth.provider` 无关。`oauth.browserOrigin` 是给浏览器访问的授权入口，
+`oauth.apiOrigin` 可指定内网换令牌和查询入口。应用 ID 和密钥的 JSON 通过
+`oauth.credentialsFile` 只读挂入 Web。`sessionTtlSeconds` 在 60 至 15552000 之间，
+两套部署设置 15552000。会话目录 `sessionDir` 与静态、用户副本目录分开持久保存。
 
-```json
-{
-  "version": 1,
-  "origin": "https://infohub.example.com",
-  "host": "0.0.0.0",
-  "port": 3000,
-  "sessionTtlSeconds": 86400,
-  "staticDir": "/persistent/static",
-  "users": [
-    {"username":"alice","passwordHash":"scrypt:<32 hex salt>:<128 hex digest>","workspace":"/persistent/workspaces/alice"}
-  ]
-}
-```
-
-passwordHash 用 `hashPassword`（`server/web-auth.mjs`）生成，Node scrypt 默认参数 N=16384、r=8、p=1、64 字节派生键。明文密码不写入 Web 配置或命令参数；运维按自己的秘密管理工具保存初始密码。每个用户名唯一，每个 workspace 是独立普通 clone，路径不可重叠或嵌套。
-
-启动 Web 前，为每个服务器副本创建 `.git/infohub-sync/config.json`：
-
-```json
-{
-  "fetchSeconds":5,
-  "draftSeconds":180,
-  "idleSeconds":1800,
-  "identity":{"user":"alice","machine":"网页/netcup"},
-  "workspaceLock":true
-}
-```
-
-identity 可选，不配置时保留原有系统用户名、主机名及持久副本 UUID 行为。配置后 user 用于草稿/自动提交作者，`user@machine` 用于提交说明和来源；不改 Git main 规则、草稿、校验或推送流程。workspaceLock 是服务器副本显式选项，不改变本地默认路径。Web 启动要求此项为 true。
+首次登录在 `workspaceRoot` 下按平台用户名建普通 Git 副本。同步容器只读各副本的账号登记，
+动态发现新副本。副本同步使用部署凭据，按照该平台账号的显示名和提交邮箱提交。每次登录刷新提交身份。
+清理账号会话用 `node server/revoke-web-sessions.mjs <平台用户名>`，见各部署说明。
+迁移前确认原服务器副本没有未发布的编辑和待发布批注，按对应平台用户名保留原副本。
 
 Web 与同步需使用相同的绝对挂载路径和共享 PID namespace（例如 Web 使用 Compose `pid: service:sync` 加入同步容器），让 PID lease 和 `sync status.running` 有真实含义。独立 namespace 也避免其他服务的 Git 进程因权限不足让本副本保守暂停。共享锁覆盖 Web 的核对版本与原子落盘、同步快进、自动提交；不覆盖不遵守该锁的外部编辑器/Agent。服务器用户副本只由 Web 和配套同步写入；本地 Agent 继续使用各自本地 clone。
 
 网页批注的发布也靠这对容器：Web 把请求写进该副本 `.git/infohub-sync/annotation-outbox/`，持有推送凭据的同步循环下一轮（`fetchSeconds`）发布并把结果写到 `annotation-results/`，所以两边都要能写这个目录（同一 UID），同步没在跑时批注请求会 504 排队。
 
-Web 默认监听 3000；通过反代提供 HTTPS，只在宿主机 loopback 映射应用端口。读写 JSON 请求最长 30 秒；Git 来源读取最长 15 秒、单次输出上限 64 MiB；工作区写锁最多等 5 秒后返回 503。生产新建/修改/冲突测试必须在临时仓库执行，防止闲置自动提交测试内容。
+Web 默认监听 3000。netcup 通过反代提供 HTTPS，宿主机只映射 loopback；128 直接在内网提供 HTTP。读写 JSON 请求最长 30 秒；Git 来源读取最长 15 秒、单次输出上限 64 MiB；工作区写锁最多等 5 秒后返回 503。生产新建/修改/冲突测试必须在临时仓库执行，防止闲置自动提交测试内容。
 
-128 使用[独立的部署配置](deploy-128/README.md)。共享库还未同步到含本体模型的 `main` 时，登录、会话和退出照常，工作区接口返回 503 `SOURCE_UNAVAILABLE`。
+工作区尚未同步到含本体模型的 `main` 时，登录、会话和退出照常，工作区接口返回 503 `SOURCE_UNAVAILABLE`。

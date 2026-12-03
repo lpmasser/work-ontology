@@ -1,51 +1,65 @@
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash } from 'node:crypto';
-import { promisify } from 'node:util';
-const scrypt = promisify(scryptCallback);
-const digest = token => createHash('sha256').update(token).digest('hex');
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdir, readdir, unlink } from 'node:fs/promises';
+import path from 'node:path';
+import { json, save } from '../sync/git.mjs';
 
-export async function hashPassword(password) {
-  const salt = randomBytes(16).toString('hex');
-  const key = await scrypt(password, salt, 64);
-  return `scrypt:${salt}:${key.toString('hex')}`;
-}
-export const validHash = hash => /^scrypt:[a-f0-9]{32}:[a-f0-9]{128}$/.test(hash);
-export const validUsername = username => /^[a-zA-Z0-9_-]{1,64}$/.test(username || '');
+const digest = token => createHash('sha256').update(token).digest('hex');
+export const sessionTtl = 180 * 86400;
+export const validUsername = name => typeof name === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}$/.test(name);
 
 export class Sessions {
-  constructor(users, { ttlSeconds = 86400, secure = true } = {}) {
-    this.users = users; this.ttl = ttlSeconds * 1000; this.secure = secure;
-    this.sessions = new Map(); this.attempts = new Map();
+  constructor(directory, { ttlSeconds = sessionTtl, secure = true } = {}) {
+    this.directory = directory;
+    this.ttl = ttlSeconds;
+    this.secure = secure;
   }
-  cookie(token, maxAge = this.ttl / 1000) {
-    return `infohub_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${this.secure ? '; Secure' : ''}`;
+
+  open() { return mkdir(this.directory, { recursive: true, mode: 0o700 }); }
+
+  cookie(token, maxAge = this.ttl) {
+    return `infohub_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${this.secure ? '; Secure' : ''}`;
   }
-  async login(username, password, address) {
-    const now = Date.now();
-    for (const [key, entry] of this.attempts) if (entry.until < now) this.attempts.delete(key);
-    const key = `${address}:${username}`, attempt = this.attempts.get(key);
-    if (attempt?.count >= 10) return { limited: true };
-    const user = this.users.find(u => u.username === username);
-    const [, salt, hash] = (user?.passwordHash || `scrypt:${'0'.repeat(32)}:${'0'.repeat(128)}`).split(':');
-    const actual = await scrypt(password, salt, 64);
-    if (!user || !timingSafeEqual(actual, Buffer.from(hash, 'hex'))) {
-      const prior = this.attempts.get(key);
-      if (!prior && this.attempts.size >= 1000) this.attempts.delete(this.attempts.keys().next().value);
-      this.attempts.set(key, { count: (prior?.count || 0) + 1, until: prior?.until || now + 60000 });
-      return {};
-    }
-    this.attempts.delete(key);
-    for (const [key, session] of this.sessions) if (session.expires <= now) this.sessions.delete(key);
-    if (this.sessions.size >= 1000) this.sessions.delete(this.sessions.keys().next().value);
-    const token = randomBytes(32).toString('hex'), expires = now + this.ttl;
-    this.sessions.set(digest(token), { user, expires });
-    return { user, expires, cookie: this.cookie(token) };
+
+  async create(username) {
+    const token = randomBytes(32).toString('hex');
+    await save(path.join(this.directory, digest(token) + '.json'), { username, expires: Date.now() + this.ttl * 1000 });
+    return this.cookie(token);
   }
-  token(req) { return /(?:^|;\s*)infohub_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1]; }
+
+  file(req) {
+    const token = /(?:^|;\s*)infohub_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+    return token && path.join(this.directory, digest(token) + '.json');
+  }
+
   get(req) {
-    const token = this.token(req), key = token && digest(token), session = key && this.sessions.get(key);
-    if (!session) return null;
-    if (session.expires <= Date.now()) { this.sessions.delete(key); return null; }
-    return session;
+    const file = this.file(req);
+    if (!file) return null;
+    try {
+      const session = JSON.parse(readFileSync(file, 'utf8'));
+      if (!validUsername(session.username) || !Number.isFinite(session.expires)) throw new Error('会话文件无效');
+      return session.expires > Date.now() ? session : null;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
   }
-  logout(req) { const token = this.token(req); if (token) this.sessions.delete(digest(token)); return this.cookie('', 0); }
+
+  async logout(req) {
+    await unlink(this.file(req));
+    return this.cookie('', 0);
+  }
+
+  async revoke(username) {
+    let count = 0;
+    for (const name of await readdir(this.directory)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+      const file = path.join(this.directory, name);
+      if ((await json(file))?.username === username) {
+        await unlink(file);
+        count++;
+      }
+    }
+    return count;
+  }
 }

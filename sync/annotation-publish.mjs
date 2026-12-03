@@ -55,7 +55,7 @@ async function publishOne(ctx, id, request) {
       const tree = await value(ctx, ['write-tree'], { env });
       commit = await value(ctx, ['commit-tree', tree, '-p', base], {
         input: `InfoHub 批注：${request.op === 'create' ? '新增' : '删除'} ${request.id}\n\n来源：网页 ${request.author}\nClone: ${id.id}\n`,
-        env: { GIT_AUTHOR_NAME: request.author, GIT_AUTHOR_EMAIL: `${id.id}@infohub.local`, GIT_COMMITTER_NAME: 'InfoHub Sync', GIT_COMMITTER_EMAIL: 'sync@infohub.local' },
+        env: { GIT_AUTHOR_NAME: request.author, GIT_AUTHOR_EMAIL: id.email || `${id.id}@infohub.local`, GIT_COMMITTER_NAME: 'InfoHub Sync', GIT_COMMITTER_EMAIL: 'sync@infohub.local' },
       });
     } finally { await rm(temp, { recursive: true, force: true }); }
     try { await validateCommit(ctx, base, commit, ctx.home); }

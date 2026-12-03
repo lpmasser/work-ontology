@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Files, etag } from './web-files.mjs';
 import { WorkspaceEvents } from './web-events.mjs';
-import { Sessions, hashPassword } from './web-auth.mjs';
 import { git, value } from '../sync/git.mjs';
 
 async function repository(t) {
@@ -72,16 +71,4 @@ test('commit content scan traverses one tree and reads bounded batches with bina
   const trees = starts.filter(e => e.argv.includes('ls-tree')), batches = starts.filter(e => e.argv.includes('cat-file'));
   assert.equal(trees.length, 1); assert.equal(batches.length, 2); assert.equal(starts.length, 3);
   console.log(JSON.stringify({ scenario: 'commit-batched-read', files: expected.size + 1, lsTreeProcesses: trees.length, catFileProcesses: batches.length, bytesVerified: [...expected.values()].reduce((n, b) => n + b.length, 0), oversizeSkipped: true }));
-});
-
-test('full login-attempt cache cannot deny unrelated valid credentials and evicts oldest failed key', async () => {
-  const users = [{ username: 'alice', passwordHash: await hashPassword('test-password') }];
-  const sessions = new Sessions(users);
-  for (let i = 0; i < 1000; i++) sessions.attempts.set(`remote:attacker${i}`, { count: 10, until: Date.now() + 60000 });
-  assert.equal((await sessions.login('alice', 'test-password', 'remote')).user.username, 'alice');
-  assert.deepEqual(await sessions.login('new-name', 'wrong', 'remote'), {});
-  assert.equal(sessions.attempts.size, 1000); assert.equal(sessions.attempts.has('remote:attacker0'), false);
-  assert.deepEqual(await sessions.login('attacker999', 'wrong', 'remote'), { limited: true });
-  assert.equal((await sessions.login('alice', 'test-password', 'other-address')).user.username, 'alice');
-  console.log(JSON.stringify({ scenario: 'bounded-login-attempts', records: sessions.attempts.size, unrelatedLoginSucceeded: true, oldestEvicted: true, existingLimitedKeyPreserved: true }));
 });

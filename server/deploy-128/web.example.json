@@ -1,6 +1,17 @@
 {
   "version": 1,
+  "shared": true,
   "origin": "http://10.100.30.128:8099",
   "staticDir": "/static",
-  "users": []
+  "workspaceRoot": "/workspaces",
+  "sessionDir": "/sessions",
+  "sessionTtlSeconds": 15552000,
+  "repository": "git@git.uino.com:uino_zhangyitian/infohub.git",
+  "machine": "网页/128",
+  "oauth": {
+    "provider": "gitlab",
+    "browserOrigin": "https://git.uino.com",
+    "project": 8568,
+    "credentialsFile": "/oauth/credentials.json"
+  }
 }

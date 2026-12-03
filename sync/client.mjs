@@ -35,11 +35,17 @@ export async function identity(ctx, configured) {
     await save(file, id);
   }
   if (configured) {
-    const next = { ...id, user: configured.user, machine: configured.machine };
-    if (next.user !== id.user || next.machine !== id.machine) await save(file, next);
+    const next = { ...id, user: configured.user, machine: configured.machine, email: configured.email };
+    if (next.user !== id.user || next.machine !== id.machine || next.email !== id.email) await save(file, next);
     id = next;
   }
   return id;
+}
+function checkedIdentity(configuredIdentity) {
+  if (!configuredIdentity || ['user', 'machine'].some(key => typeof configuredIdentity[key] !== 'string' || !configuredIdentity[key].trim() || /[\r\n\0<>]/.test(configuredIdentity[key]))) throw new Error('identity 需要有效的 user 和 machine');
+  const { user, machine, email } = configuredIdentity;
+  if (email !== undefined && (typeof email !== 'string' || !/^[^<>\s\0]+@[^<>\s\0]+$/.test(email))) throw new Error('identity.email 需要有效的提交邮箱');
+  return { user, machine, email };
 }
 export async function config(ctx, overrides = {}) {
   const saved = await json(path.join(ctx.home, 'config.json'), {});
@@ -48,10 +54,7 @@ export async function config(ctx, overrides = {}) {
     if (!Number.isFinite(settings[k]) || settings[k] <= 0) throw new Error(`${k} 必须是正数`);
   }
   const configuredIdentity = overrides.identity ?? saved.identity;
-  if (configuredIdentity !== undefined) {
-    if (!configuredIdentity || ['user', 'machine'].some(key => typeof configuredIdentity[key] !== 'string' || !configuredIdentity[key].trim() || /[\r\n\0<>]/.test(configuredIdentity[key]))) throw new Error('identity 需要有效的 user 和 machine');
-    settings.identity = { user: configuredIdentity.user, machine: configuredIdentity.machine };
-  }
+  if (configuredIdentity !== undefined) settings.identity = checkedIdentity(configuredIdentity);
   const workspaceLock = overrides.workspaceLock ?? saved.workspaceLock;
   if (workspaceLock !== undefined) {
     if (typeof workspaceLock !== 'boolean') throw new Error('workspaceLock 必须是布尔值');
@@ -94,7 +97,7 @@ async function snapshot(ctx, fp, id) {
     if ((await fingerprint(ctx)).key !== fp.key || await gitBusy(ctx)) throw new Error('快照期间本地状态变化，下一轮重试');
     const commit = await value(ctx, ['commit-tree', tree, '-p', fp.head], {
       input: `InfoHub draft ${id.id}\n\nSource: ${id.user}@${id.machine}\n`,
-      env: { GIT_AUTHOR_NAME: id.user, GIT_AUTHOR_EMAIL: `${id.id}@infohub.local`, GIT_COMMITTER_NAME: 'InfoHub Sync', GIT_COMMITTER_EMAIL: 'sync@infohub.local' }
+      env: { GIT_AUTHOR_NAME: id.user, GIT_AUTHOR_EMAIL: id.email || `${id.id}@infohub.local`, GIT_COMMITTER_NAME: 'InfoHub Sync', GIT_COMMITTER_EMAIL: 'sync@infohub.local' }
     });
     return { tree, commit, base: fp.head };
   } finally { await rm(temp, { recursive: true, force: true }); }
@@ -157,13 +160,13 @@ export class Client {
         else if (Date.now() - Date.parse(state.server.checkedAt) > 120000) pending.server = '服务器草稿状态超过 2 分钟未更新';
       }
     } catch (e) { fail('fetch', e); }
-    let fp = await fingerprint(ctx, settings.shared);
+    let fp = await fingerprint(ctx, settings.shared || settings.workspaceLock);
     const remote = `${REMOTE_PREFIX}main`;
     if (!fp) {
       if (!fetched) return null;
       const remoteRevision = await git(ctx, ['rev-parse', '--verify', '-q', remote], { allowFailure: true });
       if (remoteRevision.code === 1) {
-        pending.pull = '共享库尚未初始化，等待发布 main';
+        pending.pull = settings.shared ? '共享库尚未初始化，等待发布 main' : '个人库正在初始化，等待同步 main';
         return null;
       }
       if (remoteRevision.code !== 0) throw new Error(`无法读取远端 main：${remoteRevision.stderr.trim()}`);
@@ -196,11 +199,17 @@ export class Client {
     return { fp, fetched, remote };
   }
   async runTick() {
-    const { ctx, state, settings, id } = this;
+    const { ctx, state, settings } = this;
     const pending = {}; if (state.pushError) pending.push = state.pushError; if (state.validationError) pending.validation = state.validationError; state.pending = pending; state.checkedAt = iso();
     this.published = false;
     const fail = (name, error) => { if (!ctx.signal?.aborted) pending[name] = error.message || String(error); };
     try {
+      if (settings.workspaceLock && settings.identity?.email) {
+        const { identity: configured } = await json(path.join(ctx.home, 'config.json'));
+        settings.identity = checkedIdentity(configured);
+        this.id = state.clone = await identity(ctx, settings.identity);
+      }
+      const { id } = this;
       // Before refresh, so the published annotation is fast-forwarded in this same tick.
       try { await publishPending(ctx, id); } catch (e) { if (ctx.signal?.aborted) throw e; fail('annotations', e); }
       const refreshed = await this.refresh();
@@ -272,7 +281,7 @@ export class Client {
           if (staged.head !== fp.head || await gitBusy(ctx)) throw new Error('暂存后 Git 状态变化，保留暂存与草稿');
           // Match the backed-up tree; fresh editor changes remain pending for the next idle interval.
           if (await value(ctx, ['write-tree']) !== state.draft.tree) throw new Error('暂存内容与草稿不同，保留现场，重新观察闲置');
-          const author = settings.identity ? { env: { GIT_AUTHOR_NAME: id.user, GIT_AUTHOR_EMAIL: `${id.id}@infohub.local` } } : {};
+          const author = settings.identity ? { env: { GIT_AUTHOR_NAME: id.user, GIT_AUTHOR_EMAIL: id.email || `${id.id}@infohub.local` } } : {};
           await git(ctx, ['commit', '-m', `InfoHub 自动提交：${id.user}@${id.machine}\n\nClone: ${id.id}`], author);
           state.lastCommit = iso();
         }
