@@ -89,15 +89,20 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   for (const rel of ['.gemini', '.dsh', '.zcode', '.config/opencode']) {
     await mkdir(path.join(home, rel), { recursive: true });
   }
-  const gemini = path.join(home, '.gemini/GEMINI.md');
-  await writeFile(gemini, '手写 Gemini 指令  \n');
   const xdgConfig = path.join(home, 'custom config');
   const openCode = path.join(xdgConfig, 'opencode');
   await mkdir(openCode, { recursive: true });
-  const openCodeInstructions = path.join(openCode, 'AGENTS.md');
-  const prefix = '手写 OpenCode 前言  \n\n';
-  const suffix = '\n\n手写 OpenCode 附记  \n';
-  await writeFile(openCodeInstructions, prefix + '<!-- infohub:begin old -->\n过期指令\n<!-- infohub:end -->' + suffix);
+  const instructions = [
+    path.join(openCode, 'AGENTS.md'),
+    path.join(home, '.gemini/GEMINI.md'),
+    path.join(home, '.dsh/AGENTS.md'),
+    path.join(home, '.zcode/AGENTS.md'),
+  ];
+  const prefix = '手写前言  \n\n';
+  const suffix = '\n\n手写附记  \n';
+  for (const file of instructions) {
+    await writeFile(file, prefix + '<!-- infohub:begin old -->\n过期指令\n<!-- infohub:end -->' + suffix);
+  }
   const appData = path.join(home, 'AppData/Roaming');
   const oldPrefix = path.join(home, 'node-v1');
   const nextNodeBin = path.join(home, 'node-v2/bin');
@@ -120,16 +125,17 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
     assert.match(await readFile(path.join(home, f), 'utf8'), new RegExp('`' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '` 是上下文层'));
   }
   const base = await readFile(path.join(repo, 'docs/InfoHub使用与接入.md'), 'utf8');
-  assert.equal(await readFile(openCodeInstructions, 'utf8'), prefix + renderResident(base, ENTRY, root).trimEnd() + suffix);
-  assert.equal(await readFile(gemini, 'utf8'), '手写 Gemini 指令  \n');
-  for (const f of ['.config/opencode/AGENTS.md', '.config/opencode/skills', '.gemini/skills',
-    '.dsh/AGENTS.md', '.dsh/skills', '.zcode/AGENTS.md', '.zcode/skills']) {
+  const expected = prefix + renderResident(base, ENTRY, root).trimEnd() + suffix;
+  for (const file of instructions) assert.equal(await readFile(file, 'utf8'), expected);
+  for (const f of ['.config/opencode/AGENTS.md', '.config/opencode/skills', '.gemini/skills']) {
     assert.equal(existsSync(path.join(home, f)), false, f);
   }
   const installed = path.join(packagedSkill, 'node_modules');
   assert.equal(JSON.parse(await readFile(path.join(installed, 'skill-required/package.json'), 'utf8')).version, '1.0.0');
   assert.equal(existsSync(path.join(installed, 'skill-optional')), false);
-  for (const dir of [path.join(home, '.codex/skills'), path.join(home, '.pi/agent/skills'), path.join(openCode, 'skills')]) {
+  const skillDirectories = ['.codex/skills', '.pi/agent/skills', '.gemini/config/skills', '.dsh/skills', '.zcode/skills']
+    .map(directory => path.join(home, directory));
+  for (const dir of [...skillDirectories, path.join(openCode, 'skills')]) {
     assert.equal(await realpath(path.join(dir, 'packaged-skill')), await realpath(packagedSkill));
     assert.equal(await realpath(path.join(dir, 'infohub')), await realpath(path.join(repo, 'skill')));
   }

@@ -9,5 +9,8 @@ export function installedHarnesses(userHome) {
     [path.join(userHome, '.codex'), 'AGENTS.md'],
     [path.join(userHome, '.pi', 'agent'), 'AGENTS.md'],
     [openCode, 'AGENTS.md'],
+    [path.join(userHome, '.gemini'), 'GEMINI.md', path.join('config', 'skills')],
+    [path.join(userHome, '.dsh'), 'AGENTS.md'],
+    [path.join(userHome, '.zcode'), 'AGENTS.md'],
   ].filter(([directory]) => existsSync(directory));
 }

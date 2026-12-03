@@ -60,6 +60,8 @@ export async function installSkills(toolRoot, userHome, personalRoot, { installD
     if (installDependencies && existsSync(path.join(source, 'package-lock.json'))) {
       npm(['ci', '--ignore-scripts', '--omit=optional', '--no-audit', '--no-fund'], { cwd: source, stdio: 'inherit' });
     }
-    for (const [directory] of targets) await linkSkill(source, path.join(directory, 'skills', name));
+    for (const [directory, , skillsDirectory = 'skills'] of targets) {
+      await linkSkill(source, path.join(directory, skillsDirectory, name));
+    }
   }
 }
