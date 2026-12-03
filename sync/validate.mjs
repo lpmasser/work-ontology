@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './git.mjs';
-import { x } from 'tar';
+import { extract } from 'tar';
 import { validateTree, needsValidation } from '../core/validation.mjs';
 
 // Validate the immutable candidate exported exactly as it will be on the server,
@@ -13,7 +13,7 @@ export async function withCommitTree(root, commit, tempParent, action) {
     const tree = path.join(temp, 'tree'), archive = path.join(temp, 'tree.tar');
     await mkdir(tree);
     await git(root, ['archive', '--format=tar', `--output=${archive}`, commit]);
-    await x({ file: archive, cwd: tree, strict: true });
+    await extract({ file: archive, cwd: tree, strict: true });
     return await action(tree);
   } finally { await rm(temp, { recursive: true, force: true }); }
 }

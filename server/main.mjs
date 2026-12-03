@@ -1,6 +1,5 @@
 import http from 'node:http';
-import { pipeline } from 'node:stream/promises';
-import { x } from 'tar';
+import { extract } from 'tar';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -33,7 +32,7 @@ const server = http.createServer(async (req, res) => {
     try {
       tempDir = await mkdtemp(path.join(tmpdir(), 'infohub-validate-'));
 
-      try { await pipeline(req, x({ cwd: tempDir, strict: true })); }
+      try { await extract({ input: req, cwd: tempDir, strict: true }); }
       catch (err) { throw new Error(`tar 解包失败: ${err.message}`); }
 
       const changedPath = path.join(tempDir, '.infohub-changed');
