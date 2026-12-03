@@ -300,6 +300,11 @@ test('installed brief refreshes OpenCode instructions and the InfoHub Skill afte
   await mkdir(defaultDir, { recursive: true });
   await mkdir(overrideDir);
   await mkdir(path.join(xdgConfig, 'opencode'), { recursive: true });
+  // A shared Antigravity directory can exist without the CLI.
+  await mkdir(path.join(home, '.gemini/antigravity'), { recursive: true });
+  const sharedRules = path.join(home, '.gemini/GEMINI.md');
+  const existingRules = '手写 Antigravity 指令  \n\n';
+  await writeFile(sharedRules, existingRules);
 
   const configDir = path.join(home, '.config/infohub');
   await mkdir(configDir);
@@ -335,6 +340,8 @@ test('installed brief refreshes OpenCode instructions and the InfoHub Skill afte
     assert.equal(await realpath(path.join(directory, 'skills/infohub/SKILL.md')), await realpath(source));
   }
   await assert.rejects(readFile(path.join(xdgConfig, 'opencode/AGENTS.md')), { code: 'ENOENT' });
+  assert.equal(await readFile(sharedRules, 'utf8'), existingRules);
+  await assert.rejects(readFile(path.join(home, '.gemini/config/skills/infohub/SKILL.md')), { code: 'ENOENT' });
 });
 
 test('brief excludes archived standards and methods', async t => {

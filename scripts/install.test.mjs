@@ -86,7 +86,7 @@ test('安装全局命令并只给已安装的 harness 写常驻指令', async t 
   await writeFile(path.join(packagedSkill, 'package-lock.json'), JSON.stringify(lock));
   await mkdir(path.join(home, '.codex'), { recursive: true });
   await mkdir(path.join(home, '.pi/agent'), { recursive: true });
-  for (const rel of ['.gemini', '.dsh', '.zcode', '.config/opencode']) {
+  for (const rel of ['.gemini/antigravity-cli', '.dsh', '.zcode', '.config/opencode']) {
     await mkdir(path.join(home, rel), { recursive: true });
   }
   const xdgConfig = path.join(home, 'custom config');
