@@ -18,7 +18,7 @@ import { command as syncCommand, concerns } from '../sync/command.mjs';
 import { ensureOnDemand } from '../sync/on-demand.mjs';
 import { writeResident } from '../core/resident.mjs';
 import { updateTool } from './update.mjs';
-import { loadPlugins, onBriefOrCheck, pluginApi, propertyIssues } from './plugins.mjs';
+import { loadPlugins, onBriefOrCheck, pluginApis, propertyIssues } from './plugins.mjs';
 
 const toolRoot = path.resolve(import.meta.dirname, '..');
 
@@ -253,13 +253,13 @@ function printCheckHints({ vault, root }, targets, full) {
   }
 }
 
-async function handleCheck({ vault, root }, paths, plugins, api) {
+async function handleCheck({ vault, root }, paths, plugins, apis) {
   const targets = await checkPaths(root, paths, vault.model);
   const issues = paths.length ? selectIssues(vault.index.issues, targets) : [...vault.index.issues];
   if (plugins.size) {
     const objects = [...vault.index.objects.values()]
       .filter(object => !paths.length || targets.includes(MODEL_PATH) || targets.includes(object.path));
-    issues.push(...propertyIssues(plugins, objects, api));
+    issues.push(...propertyIssues(plugins, objects, apis));
   }
 
   if (issues.length === 0) {
@@ -363,7 +363,7 @@ async function handleAnnotationDelete(vaults, id) {
   console.log('它只在工作区里删除，和修正文档的改动一起提交推送');
 }
 
-async function checkVaults(entries, paths, plugins, api) {
+async function checkVaults(entries, paths, plugins, apis) {
   const targets = new Map();
   if (!paths.length) for (const entry of entries) targets.set(entry, []);
   for (const input of paths) {
@@ -374,11 +374,11 @@ async function checkVaults(entries, paths, plugins, api) {
     targets.get(entry).push(absolute);
   }
 
+  for (const entry of targets.keys()) await startSync(entry.root, false);
+  await onBriefOrCheck(plugins, apis);
   let exit = 0;
   for (const [entry, files] of targets) {
-    await startSync(entry.root, false);
-    await onBriefOrCheck(plugins, entry, api);
-    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files, plugins, api));
+    exit = Math.max(exit, await handleCheck({ ...entry, vault: await loadVault(entry.root) }, files, plugins, apis));
   }
   return exit;
 }
@@ -414,7 +414,7 @@ export async function main(argv = process.argv.slice(2), updated = false) {
   }
   const usePlugins = command === 'brief' || command === 'check' || !BUILTIN_COMMANDS.has(command);
   const { commands, plugins } = await loadPlugins(usePlugins ? config?.plugins : undefined, BUILTIN_COMMANDS);
-  const api = plugins.size ? pluginApi(import.meta.filename, originalPath) : undefined;
+  const apis = pluginApis(plugins, import.meta.filename, originalPath, configured);
 
   let entries;
   if (cliRoot) {
@@ -427,9 +427,10 @@ export async function main(argv = process.argv.slice(2), updated = false) {
   const local = repositoryForPath(entries, process.cwd()) || entries[0];
 
   if (command === 'sync') { await syncCommand(local.root, params); return 0; }
-  if (command === 'check') return await checkVaults(entries, params, plugins, api);
+  if (command === 'check') return await checkVaults(entries, params, plugins, apis);
   if (commands.has(command)) {
-    return await commands.get(command).run({ args: params, repositories: entries, local }, api);
+    const { pluginName, run } = commands.get(command);
+    return await run({ args: params, repositories: entries, local }, apis.get(pluginName));
   }
   if (!BUILTIN_COMMANDS.has(command)) {
     console.error(`未知命令: ${command}\n\n${usage(commands)}`);
@@ -463,7 +464,7 @@ export async function main(argv = process.argv.slice(2), updated = false) {
     case 'brief': {
       const project = resolveProject(vaults, params[0]);
       const entry = vaults.find(({ vault }) => vault.index.objects.get(project.id) === project);
-      await onBriefOrCheck(plugins, entry, api);
+      await onBriefOrCheck(plugins, apis);
       await handleBrief(entry, project);
       return 0;
     }

@@ -52,7 +52,7 @@ Annotations live outside documents, one file per annotation in `.infohub/批注/
 
 ## CLI plugins
 
-Enable a trusted local JavaScript module by adding its absolute entry path to the optional `plugins` mapping in `~/.config/infohub/config.json`. The installer preserves those entries. Each key is also the plugin's property namespace.
+Enable a trusted local JavaScript module by adding its absolute entry path to the optional `plugins` mapping in `~/.config/infohub/config.json`. Use lowercase letters, digits, underscores and hyphens for plugin names. Start each name with a letter or digit. The installer preserves those entries. Each key is also the plugin's property namespace.
 
 ```json
 {
@@ -65,7 +65,7 @@ Enable a trusted local JavaScript module by adding its absolute entry path to th
 The module default-exports an object with any of these three hooks. Each hook receives the host API as its second argument.
 
 - `commands` maps a command name to `{ help?, run(context, api) }`. An optional `help` starts with a space and supplies the argument synopsis and description after the name. `run({ args, repositories, local }, api)` can be async and returns an exit code. `repositories` lists the selected repositories and `local` is the current or default entry. Each entry exposes `root` and the optional `personal` flag. Names must be unique across plugins and built-ins.
-- `onBriefOrCheck({ root, personal }, api)` can be async. `brief` calls it after refresh and project resolution for the owning repository. `check` calls it after starting synchronization for each selected repository.
+- `onBriefOrCheck({ repositories }, api)` can be async. `brief` calls it once after refresh and project resolution. `check` calls it once after starting synchronization for the selected repositories. The hook receives the entire configured repository list, even when the command selects a single repository.
 - `validateProperties({ path, type, properties }, api)` returns an array of diagnostic messages. Local `check` calls it for each selected object's structurally valid namespace matching the plugin name. An explicit model file checks every object in that repository. Issues appear with the file path and affect the exit code.
 
 The host API exposes the following values for plugins.
@@ -73,6 +73,8 @@ The host API exposes the following values for plugins.
 | API | Contract |
 | --- | --- |
 | `runtime` | Absolute `node` and `cli` paths to invoke this InfoHub installation. |
+| `repositories` | All locally configured repositories as read-only `{ root }` entries. `--root` scopes the command's selected repositories. |
+| `dataDir` | The plugin's machine-local data directory at `~/.config/infohub/plugins/<name>/`. The plugin creates it when it needs to store data. |
 | `findExecutable(name)` | Resolve an executable from the original CLI PATH, or return `undefined`. |
 | `loadObjects(root)` | Promise of indexed objects with `id`, `type`, `title`, vault-relative `path`, and `frontmatter`. |
 | `isActiveWork(object)` | True for an unfinished, unarchived work item. |

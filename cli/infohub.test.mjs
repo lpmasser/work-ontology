@@ -643,7 +643,8 @@ test('configured plugins receive the public API at the command, brief/check and 
       commands: { audit: { help: ' <id> Audit the workspace', async run({ args, repositories, local }, api) {
         const objects = await api.loadObjects(local.root);
         console.log(JSON.stringify({ keys: Object.keys(api).sort(), runtime: Object.keys(api.runtime).sort(),
-          root: repositories[0].root, known: objects.some(object => object.id === args[0]),
+          root: repositories[0].root, scope: repositories.length, configured: api.repositories, dataDir: api.dataDir,
+          known: objects.some(object => object.id === args[0]),
           active: objects.filter(api.isActiveWork).map(object => object.id),
           utilities: ['findExecutable','isProcessAlive','lease','readJson','writeJson'].every(name => typeof api[name] === 'function') }));
         return 7;
@@ -662,6 +663,7 @@ test('configured plugins receive the public API at the command, brief/check and 
   await writeFile(doc, (await readFile(doc, 'utf8')).replace('---\n#', 'plugins: {example: {accepted: false}, other: {list: [1, {x: true}]}}\n---\n#'));
   const disabled = await runCli(['--root', root, 'check', doc], home);
   assert.equal(disabled.code, 0, disabled.stderr + disabled.stdout);
+  await assert.rejects(readFile(path.join(home, '.config/infohub/plugins')), { code: 'ENOENT' });
   assert.doesNotMatch((await runCli(['help'], home)).stdout, /Audit the workspace/);
   await writeConfig({ example: module });
   const help = await runCli(['help'], home);
@@ -669,8 +671,9 @@ test('configured plugins receive the public API at the command, brief/check and 
   const command = await runCli(['audit', 'project-1'], home);
   assert.equal(command.code, 7, command.stderr);
   const api = JSON.parse(command.stdout);
-  assert.deepEqual(api.keys, ['findExecutable', 'isActiveWork', 'isProcessAlive', 'lease', 'loadObjects', 'readJson', 'runtime', 'writeJson']);
+  assert.deepEqual(api.keys, ['dataDir', 'findExecutable', 'isActiveWork', 'isProcessAlive', 'lease', 'loadObjects', 'readJson', 'repositories', 'runtime', 'writeJson']);
   assert.deepEqual(api.runtime, ['cli', 'node']);
+  assert.equal(api.dataDir, path.join(home, '.config/infohub/plugins/example'));
   assert.equal(api.root, await realpath(root));
   assert.equal(api.known && api.utilities && api.active.includes('work-1'), true);
   assert.equal((await runCli(['brief', 'project-1'], home)).code, 0);
@@ -681,10 +684,28 @@ test('configured plugins receive the public API at the command, brief/check and 
   const fullByModel = await runCli(['check', model], home);
   assert.match(fullByModel.stdout, /project rejected docs\/proj1\.md/);
   const calls = JSON.parse(await readFile(activity, 'utf8'));
-  assert.deepEqual(calls, Array(4).fill({ root: api.root, personal: false }));
+  assert.deepEqual(calls, Array(4).fill({ repositories: [{ root }] }));
   const get = await runCli(['get', 'project-1', '--json'], home);
   assert.deepEqual(JSON.parse(get.stdout).object.frontmatter.plugins.other, { list: [1, { x: true }] });
   assert.match((await runCli(['get', 'project-1'], home)).stdout, /"other":\{"list":\[1,\{"x":true\}\]\}/);
+  const personalRoot = path.join(home, 'personal');
+  await mkdir(path.join(personalRoot, 'ontology'), { recursive: true });
+  await mkdir(path.join(personalRoot, 'docs'));
+  await copyFile(model, path.join(personalRoot, 'ontology/ontology.json'));
+  const personalDoc = path.join(personalRoot, 'docs/project.md');
+  await writeFile(personalDoc, '---\nontology_id: "personal-project"\nontology_type: "project"\ntitle: "Personal"\n---\n');
+  await writeFile(config, JSON.stringify({
+    repositories: [{ root, repository: 'fixture' }, { root: personalRoot, repository: 'personal', personal: true }],
+    plugins: { example: module },
+  }));
+  const scoped = JSON.parse((await runCli(['--root', root, 'audit', 'project-1'], home)).stdout);
+  assert.equal(scoped.scope, 1);
+  const repositories = [{ root }, { root: personalRoot }];
+  assert.deepEqual(scoped.configured, repositories);
+  assert.equal((await runCli(['--root', root, 'brief', 'project-1'], home)).code, 0);
+  assert.match((await runCli(['check', doc, personalDoc], home)).stdout, /project rejected docs\/proj1\.md/);
+  const both = JSON.parse(await readFile(activity, 'utf8'));
+  assert.deepEqual(both, [...calls, { repositories }, { repositories }]);
   await writeConfig({ example: module, other: module });
   assert.match((await runCli(['help'], home)).stderr, /配置错误.*audit.*已存在/);
   await writeFile(module + '.mjs', 'export default {commands: {brief: {}}};');
