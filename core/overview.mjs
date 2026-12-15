@@ -1,85 +1,134 @@
-import { isISODate, annotationSummary } from './annotations.mjs';
+import { isISODate } from './annotations.mjs';
+import { isArchivedPath } from './engine.js';
 import { withObjectUrl } from './links.mjs';
 
-import { isUnfinishedWork, needsUserDecision } from './engine.js';
+const CLOSED_STATUSES = new Set(['已满足', '不做']);
+const DEFAULT_STATUSES = ['待澄清', '已明确', '搁置'];
+const STATUS_ORDER = new Map(DEFAULT_STATUSES.map((status, index) => [status, index]));
+const PROJECT_LEVEL_MODULE_TITLE = '跨模块（项目级）';
 
-const STALE_AFTER_DAYS = 7;
-const DELIVERY_WINDOW_DAYS = 14;
-const DAY_MS = 86_400_000;
-
-function dateNumber(value) {
-  return isISODate(value) ? Date.parse(value) / DAY_MS : null;
+function dirOf(filePath) {
+  const slash = filePath.lastIndexOf('/');
+  return slash < 0 ? '' : filePath.slice(0, slash);
 }
 
-function isArchived(path) {
-  return path.split('/').includes('archive');
+function moduleOf(requirementPath, project) {
+  const reqDir = dirOf(requirementPath);
+  const projectDir = project ? dirOf(project.path) : '';
+  const relDir = projectDir && reqDir === projectDir
+    ? ''
+    : projectDir && reqDir.startsWith(`${projectDir}/`)
+      ? reqDir.slice(projectDir.length + 1)
+      : reqDir;
+  const key = relDir === '需求'
+    ? ''
+    : relDir.endsWith('/需求')
+      ? relDir.slice(0, -'/需求'.length)
+      : relDir;
+  return { key, title: key || PROJECT_LEVEL_MODULE_TITLE };
 }
 
-function byUpdated(a, b) {
-  const first = dateNumber(a.frontmatter.updated) ?? Infinity;
-  const second = dateNumber(b.frontmatter.updated) ?? Infinity;
-  return (first === second ? 0 : first - second)
-    || a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id);
+function updatedValue(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export function buildOverview(index, now = new Date(), { webUrl } = {}) {
-  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY_MS;
-  const objects = [...index.objects.values()].map(object => withObjectUrl(object, webUrl));
-  // Annotations written by people on the web never block work; those by Agents or sources do.
-  const agentAnnotations = new Map();
-  for (const annotation of index.annotations || []) {
-    if (annotation.via === 'web' || !annotation.docPath) continue;
-    if (!agentAnnotations.has(annotation.docPath)) agentAnnotations.set(annotation.docPath, []);
-    agentAnnotations.get(annotation.docPath).push(annotation);
+function updatedTime(value) {
+  return isISODate(value) ? Date.parse(value) : -Infinity;
+}
+
+function compareRequirements(a, b) {
+  const statusDiff = (STATUS_ORDER.get(a.status) ?? STATUS_ORDER.size)
+    - (STATUS_ORDER.get(b.status) ?? STATUS_ORDER.size);
+  if (statusDiff !== 0) return statusDiff;
+  const timeA = updatedTime(a.updated);
+  const timeB = updatedTime(b.updated);
+  if (timeA !== timeB) return timeB - timeA;
+  return a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id);
+}
+
+function compareModules(a, b) {
+  if (!a.key && b.key) return 1;
+  if (a.key && !b.key) return -1;
+  return a.key.localeCompare(b.key, 'zh-CN');
+}
+
+function createProjectEntry(id, title) {
+  return {
+    id,
+    title,
+    totalCount: 0,
+    statusCounts: Object.fromEntries(DEFAULT_STATUSES.map(status => [status, 0])),
+    modules: new Map(),
+  };
+}
+
+export function buildOverview(index, { webUrl } = {}) {
+  const objectsById = new Map();
+  for (const object of index.objects.values()) {
+    objectsById.set(object.id, withObjectUrl(object, webUrl));
   }
-  const projects = new Map(objects.filter(object => object.type === 'project')
-    .map(project => [project.id, { id: project.id, title: project.title, ongoingCount: 0, deliveredCount: 0, work: [] }]));
-  const actions = [];
+  const objects = [...objectsById.values()];
+  const projects = new Map(
+    objects
+      .filter(object => object.type === 'project')
+      .map(project => [project.id, createProjectEntry(project.id, project.title)]),
+  );
 
   for (const object of objects) {
-    const fm = object.frontmatter;
-    const updated = dateNumber(fm.updated);
-    const age = updated === null ? null : today - updated;
-    const unfinished = isUnfinishedWork(object);
-    const awaitingDecision = needsUserDecision(object);
-    const stale = unfinished && fm.progress === '实施中' && age !== null && age > STALE_AFTER_DAYS;
-    const annotations = object.type === 'work_item' ? agentAnnotations.get(object.path) || [] : [];
-    const blocked = annotations.length > 0;
-    // 归档对象已收口，不再作为待处理项；用户批注不会单独产生待处理项。
-    if ((blocked || awaitingDecision || stale) && !isArchived(object.path)) {
-      actions.push({
-        priority: blocked ? 0 : awaitingDecision ? 1 : 2,
-        item: {
-          object,
-          category: blocked ? '卡住了' : awaitingDecision ? '等我拍板' : '停滞',
-          reason: blocked
-            ? annotationSummary(annotations[0].content)
-            : awaitingDecision ? '等你拍板：需求待澄清' : `实施中，${age} 天未更新`,
-        },
+    if (object.type !== 'requirement' || isArchivedPath(object.path)) continue;
+    const status = object.frontmatter.status;
+    if (CLOSED_STATUSES.has(status)) continue;
+
+    const projectId = object.frontmatter.project_id;
+    const projectObject = objectsById.get(projectId);
+    // Keep requirements with an unresolved project visible; the index reports the broken reference in issues.
+    if (!projects.has(projectId)) projects.set(projectId, createProjectEntry(projectId, projectId));
+    const project = projects.get(projectId);
+
+    const seenCapabilities = new Set();
+    const capabilities = [];
+    for (const targetId of Array.isArray(object.frontmatter.targets) ? object.frontmatter.targets : []) {
+      if (seenCapabilities.has(targetId)) continue;
+      const target = objectsById.get(targetId);
+      if (!target || target.type !== 'capability') continue;
+      seenCapabilities.add(targetId);
+      capabilities.push({
+        id: target.id,
+        title: target.title,
+        path: target.path,
+        ...(target.url ? { url: target.url } : {}),
       });
     }
 
-    const delivered = object.type === 'work_item' && fm.progress === '已交付'
-      && age !== null && age >= 0 && age <= DELIVERY_WINDOW_DAYS;
-    if (!unfinished && !delivered) continue;
-    const id = fm.project_id;
-    // Keep work with an unresolved project visible; the index reports the broken reference in issues.
-    if (!projects.has(id)) projects.set(id, { id, title: id, ongoingCount: 0, deliveredCount: 0, work: [] });
-    const project = projects.get(id);
-    if (unfinished) {
-      project.work.push(object);
-      project.ongoingCount++;
-    }
-    if (delivered) project.deliveredCount++;
+    const { key, title } = moduleOf(object.path, projectObject?.type === 'project' ? projectObject : null);
+    if (!project.modules.has(key)) project.modules.set(key, { key, title, requirements: [] });
+    project.modules.get(key).requirements.push({
+      id: object.id,
+      title: object.title,
+      status,
+      updated: updatedValue(object.frontmatter.updated),
+      path: object.path,
+      ...(object.url ? { url: object.url } : {}),
+      capabilities,
+    });
+    project.totalCount++;
+    project.statusCounts[status] = (project.statusCounts[status] ?? 0) + 1;
   }
 
   return {
-    version: 3,
+    version: 4,
     references: Object.fromEntries(objects.map(({ id, title, path, url }) => [id, { title, path, ...(url ? { url } : {}) }])),
-    needsAction: actions.sort((a, b) => a.priority - b.priority || byUpdated(a.item.object, b.item.object))
-      .map(({ item }) => item),
-    projects: [...projects.values()].sort((a, b) => a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id)),
-    deliveryWindowDays: DELIVERY_WINDOW_DAYS,
+    projects: [...projects.values()]
+      .sort((a, b) => a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id))
+      .map(({ modules, ...project }) => ({
+        ...project,
+        modules: [...modules.values()]
+          .sort(compareModules)
+          .map(group => ({
+            ...group,
+            requirements: group.requirements.sort(compareRequirements),
+          })),
+      })),
     issues: index.issues,
   };
 }

@@ -52,7 +52,7 @@ npm test
 
 Maintainers: see [AGENTS.md](AGENTS.md). Licensed under [MIT](LICENSE).
 
-Annotations live outside documents, one file per annotation in `.infohub/批注/` of the vault holding the annotated document; `core/annotations.mjs` owns their format, anchoring and validation. `infohub annotations [target]` lists them, `infohub annotate <target> --author <who> [--quote <text>] <content>` writes one and `infohub annotations delete <id>` removes one; both only change the working tree, so the Agent commits them with its document change. Project `brief` lists annotated objects, `get`/`around` show an object's annotations and `check` reminds about them. Overview's blocked work comes from annotations not written on the web (`via: web`). Annotations written on the web are published to `main` at once by the background sync; see [the API contract](server/WEB-API.md).
+Annotations live outside documents, one file per annotation in `.infohub/批注/` of the vault holding the annotated document; `core/annotations.mjs` owns their format, anchoring and validation. `infohub annotations [target]` lists them, `infohub annotate <target> --author <who> [--quote <text>] <content>` writes one and `infohub annotations delete <id>` removes one; both only change the working tree, so the Agent commits them with its document change. Project `brief` lists annotated objects, `get`/`around` show an object's annotations and `check` reminds about them. Annotations written on the web are published to `main` at once by the background sync; see [the API contract](server/WEB-API.md).
 
 ## CLI plugins
 

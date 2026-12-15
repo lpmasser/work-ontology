@@ -121,7 +121,7 @@ async function createFixture() {
     'utf8'
   );
 
-  // 能力上的批注供 brief 提示，非工作对象不进 overview 的卡住了。
+  // 能力上的批注供 brief 提示。
   await writeFile(
     path.join(root, 'docs', 'cap1.md'),
     '---\nontology_id: "cap-1"\nontology_type: "capability"\ntitle: "核心计算能力"\nproject_id: "project-1"\n---\n# 核心计算能力正文\n',
@@ -538,31 +538,30 @@ test('desktop queries share find semantics and expose issues without parsing tex
   }
 });
 
-test('overview projects share unfinished find semantics, expose action items and reload changed documents', async () => {
+test('overview groups open non-archived requirements by module and reloads changed documents', async () => {
   const root = await createFixture();
   const home = await mkdtemp(path.join(tmpdir(), 'home-overview-'));
   try {
     const result = await runCli(['--root', root, 'overview'], home);
     assert.equal(result.code, 0);
     const overview = JSON.parse(result.stdout);
-    const found = JSON.parse((await runCli(['--root', root, 'find', '--type', 'work_item', '--where-not', 'progress=已交付', '--where-not', 'progress=已取消', '--json'], home)).stdout);
-    assert.equal(overview.version, 3);
-    assert.deepEqual(overview.projects.flatMap(project => project.work), found.objects);
-    assert.deepEqual(overview.projects.map(project => project.ongoingCount), [2, 0]);
-    assert.deepEqual(overview.needsAction.map(item => item.object.id), ['req-1', 'req-2']);
+    const found = JSON.parse((await runCli(['--root', root, 'find', '--type', 'requirement', '--json'], home)).stdout);
+    assert.equal(overview.version, 4);
+    assert.deepEqual(Object.keys(overview).sort(), ['issues', 'projects', 'references', 'version']);
+    assert.deepEqual(overview.projects.map(project => project.totalCount), [4, 0]);
+    const alphaReqs = overview.projects[0].modules.flatMap(group => group.requirements);
+    assert.deepEqual(alphaReqs.map(item => item.id), ['req-2', 'req-1', 'req-3', 'req-4']);
     assert.deepEqual(overview.issues, found.issues);
     await rm(path.join(root, 'docs', 'work2.md'));
     await rm(path.join(root, 'docs', 'cap1.md'));
     const changed = JSON.parse((await runCli(['--root', root, 'overview'], home)).stdout);
-    assert.deepEqual(changed.projects.flatMap(project => project.work).map(o => o.id), ['work-1']);
-    assert.deepEqual(changed.needsAction.map(item => item.object.id), ['req-1', 'req-2']);
     assert.equal(Object.hasOwn(changed.references, 'work-2'), false);
     assert.equal(Object.hasOwn(changed.references, 'cap-1'), false);
     assert.deepEqual(changed.references['work-1'], { title: '重构引擎', path: 'docs/work1.md' });
     assert.ok(changed.issues.some(issue => issue.path === 'docs/bad.md'));
     await rm(path.join(root, 'docs', 'req1.md'));
     const reloaded = JSON.parse((await runCli(['--root', root, 'overview'], home)).stdout);
-    assert.deepEqual(reloaded.needsAction.map(item => item.object.id), ['req-2']);
+    assert.deepEqual(reloaded.projects[0].modules.flatMap(group => group.requirements).map(item => item.id), ['req-2', 'req-3', 'req-4']);
     assert.equal(Object.hasOwn(reloaded.references, 'req-1'), false);
     assert.equal((await runCli(['--root', root, 'overview', '--typo'], home)).code, 1);
   } finally {
@@ -593,15 +592,15 @@ test('check resolves cwd-relative and absolute paths and rejects missing, outsid
   assert.match(model.stdout, /docs\/bad.md/);
 });
 
-test('brief and overview include every nonterminal work item without requirement links', async t => {
+test('brief includes every nonterminal work item without requirement links while overview stays requirements-only', async t => {
   const root = await createFixture();
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(path.join(root, 'docs/ready.md'), '---\nontology_id: ready\nontology_type: work_item\ntitle: Ready work\nproject_id: project-1\nprogress: 未开始\n---\n');
   const brief = await runCli(['--root', root, 'brief', 'project-1']);
   const overview = JSON.parse((await runCli(['--root', root, 'overview'])).stdout);
   assert.match(brief.stdout, /Ready work/);
-  assert.ok(overview.projects.flatMap(project => project.work).some(o => o.id === 'ready'));
-  assert.deepEqual(Object.keys(overview).sort(), ['deliveryWindowDays', 'issues', 'needsAction', 'projects', 'references', 'version']);
+  assert.deepEqual(Object.keys(overview).sort(), ['issues', 'projects', 'references', 'version']);
+  assert.equal(overview.projects.flatMap(project => project.modules.flatMap(group => group.requirements)).some(o => o.id === 'ready'), false);
 });
 
 test('subprocess flushes large UTF-8 JSON to a pipe before exit', async t => {
@@ -622,7 +621,7 @@ test('subprocess flushes large UTF-8 JSON to a pipe before exit', async t => {
   assert.equal(result.projects.find(o => o.id === 'large').title, title);
 });
 
-test('configured links cover CLI text/JSON and brief annotations; only non-web annotations block work', async t => {
+test('configured links cover CLI text/JSON, brief annotations, and overview requirements', async t => {
   const root = await createFixture(), home = await mkdtemp(path.join(tmpdir(), 'links-home-'));
   t.after(() => Promise.all([root, home].map(p => rm(p, { recursive: true, force: true }))));
   await mkdir(path.join(home, '.config/infohub'), { recursive: true });
@@ -638,12 +637,9 @@ test('configured links cover CLI text/JSON and brief annotations; only non-web a
   const brief = await runCli(['brief', 'project-1'], home);
   assert.match(brief.stdout, /重构引擎：2 条批注；给 Agent — docs\/work1.md — https:\/\/infohub.example.test\/o\/work-1/);
   assert.match(brief.stdout, /核心计算能力：1 条批注/);
-  let overview = JSON.parse((await runCli(['overview'], home)).stdout);
-  assert.ok(!overview.needsAction.some(item => item.category === '卡住了'));
-  await writeAnnotation(root, '2026-11-09-00000003', { target: 'work-1', author: 'GPT-6.1 Sol', content: '请用户拍板' });
-  overview = JSON.parse((await runCli(['overview'], home)).stdout);
-  assert.equal(overview.needsAction[0].category, '卡住了'); assert.equal(overview.needsAction[0].reason, '请用户拍板');
-  assert.equal(overview.needsAction[0].object.url, 'https://infohub.example.test/o/work-1');
+  const overview = JSON.parse((await runCli(['overview'], home)).stdout);
+  const req = overview.projects[0].modules[0].requirements.find(item => item.id === 'req-1');
+  assert.equal(req.url, 'https://infohub.example.test/o/req-1');
   assert.equal(overview.references['work-1'].url, 'https://infohub.example.test/o/work-1');
   const broken = path.join(root, annotationPath('2026-11-09-00000004'));
   await writeFile(broken, '---\ntarget: work-1\nauthor: agent\ncreated: 2026-02-30\n---\nbad\n');

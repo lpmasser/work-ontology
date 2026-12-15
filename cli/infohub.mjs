@@ -25,7 +25,7 @@ const toolRoot = path.resolve(import.meta.dirname, '..');
 const BUILTIN_HELP = {
   brief: ' <项目>                                              获取项目开工说明（项目 ID 或 title）',
   find: ' [文本] [--type <类>] [--project <项目>] [--where <k=v>]... 查找对象',
-  overview: '                                                 工作台汇总（JSON，同一次文档库快照）',
+  overview: '                                                 需求总览（JSON，同一次文档库快照）',
   around: ' <ID或路径>... [--relation <关系>] [--direction outgoing|incoming] [--include-archived] 查询关联对象（默认不含 archive/ 下的需求和工作）',
   get: ' <ID或路径>                                             获取对象路径、全部属性和它的批注',
   annotations: ' [项目|ID|路径]                                 列出批注（先拉一次远端）；不给参数列出全部\n  annotations delete <批注ID>                                删除一条批注（只改工作区，随修正一起提交）',
@@ -161,7 +161,7 @@ function handleFind(vaults, findArgs) {
 }
 
 function handleOverview(vault, config) {
-  console.log(JSON.stringify(buildOverview(vault.index, new Date(), { webUrl: config?.webUrl })));
+  console.log(JSON.stringify(buildOverview(vault.index, { webUrl: config?.webUrl })));
 }
 
 const ANCHOR_TEXT = {

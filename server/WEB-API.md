@@ -189,9 +189,7 @@ Cookie `infohub_session` 为 `HttpOnly; SameSite=Lax; Path=/`；HTTPS 站点附 
 
 只能删 `deletable` 为 true 的批注，否则 403 `ANNOTATION_FORBIDDEN`；批注已不存在时 200（视为已删）。发布方式和失败码同 POST。成功 200：`{"version":1,"id":"…","commit":"<main 上的提交，已不存在时为 null>"}`。
 
-### overview 和 brief 的作者规则
-
-Web overview 的“卡住了”只由工作对象（work_item）上 **`via` 不是 `web`** 的批注触发，即 Agent／来源写的；网页账号写的批注不触发。原有归档过滤、待澄清和停滞规则不变。卡住了的 reason 是第一条这类批注的内容摘要（50 个 Unicode 字符，多行压成空格）。CLI 与 Web 用同一判断，不再需要用户名单。
+### brief 的批注规则
 
 `brief` 的“需关注”列出本项目及项目本身有批注的对象，不按作者过滤，每行标题、条数、第一条摘要、路径及已配置网页链接。
 
@@ -199,7 +197,7 @@ Web overview 的“卡住了”只由工作对象（work_item）上 **`via` 不�
 
 `/o/<ontology_id>` 与 `/f/<path>` 由当前站点的前端在该站点所服务的库内解析。服务端静态托管返回同一个 index.html，支持中文、空格、字面百分号的 URL 编码，查询 `source` 与 `#标题` 由前端保留。`/f/` 的任一以点开头路径段仍拒绝，含 `%2e` 编码也不会绕过。对象未找到等业务状态由前端查询后展示，SPA fallback 的 HTTP 200 不证明该对象存在。
 
-Web 的 find/get/around 返回的每个 Object/ObjectInfo 都增加 `url: <origin>/o/<encodeURIComponent(id)>`；overview 的工作对象及 references 也提供 url。CLI 的各库条目配置 `webUrl` 后，find/get/around 的 JSON 采用同样字段，文本和 brief 各对象处附链接；没配置不增加字段或空 url。在安装器读取的 `repositories` 列表的对应条目设置 `webUrl`。webUrl 只接受不含凭据、查询、fragment 的 HTTP(S) 基地址，尾斜杠去掉；对象 ID 按单个路径段编码。
+Web 的 find/get/around 返回的每个 Object/ObjectInfo 都增加 `url: <origin>/o/<encodeURIComponent(id)>`；overview 的需求条目、关联能力及 references 也提供 url。CLI 的各库条目配置 `webUrl` 后，find/get/around/overview 的 JSON 采用同样字段，文本和 brief 各对象处附链接；没配置不增加字段或空 url。在安装器读取的 `repositories` 列表的对应条目设置 `webUrl`。webUrl 只接受不含凭据、查询、fragment 的 HTTP(S) 基地址，尾斜杠去掉；对象 ID 按单个路径段编码。
 
 ## 全文搜索
 
@@ -257,15 +255,24 @@ around v1：
 
 `direction` 为 `out|in`；group 保留 total=0 的合法组，客户端按需要展示；无适用关系时可为空数组。对象定义还可能带 progress。
 
-overview v3：
+overview v4（需求总览：每个项目下未归档且状态不是 `已满足`/`不做` 的需求，按需求文件相对项目根目录的所在目录分组，项目根目录下归入 `跨模块（项目级）`，每条附 `targets` 指向的能力页标签）：
 
 ```text
 {
-  version: 3,
-  references: { [objectId]: {title, path} },
-  needsAction: [{ object: Object, category: "卡住了" | "等我拍板" | "停滞", reason: string }],
-  projects: [{id, title, ongoingCount, deliveredCount, work: Object[]}],
-  deliveryWindowDays: number,
+  version: 4,
+  references: { [objectId]: {title, path, url?} },
+  projects: [{
+    id, title, totalCount,
+    statusCounts: { "待澄清": number, "已明确": number, "搁置": number },
+    modules: [{
+      key: string,
+      title: string,
+      requirements: [{
+        id, title, status, updated: string | null, path, url?,
+        capabilities: [{id, title, path, url?}]
+      }]
+    }]
+  }],
   issues: Issue[]
 }
 ```

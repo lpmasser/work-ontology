@@ -2,137 +2,114 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildOverview } from './overview.mjs';
 
-const now = new Date(2026, 9, 26, 23, 30);
-function object(id, type, frontmatter = {}) {
-  return { id, type, title: id, path: `${id}.md`, frontmatter };
+function object(id, type, path, frontmatter = {}, title = id) {
+  return { id, type, title, path, frontmatter };
 }
-function work(id, frontmatter = {}) {
-  return object(id, 'work_item', { project_id: 'p', progress: '实施中', ...frontmatter });
-}
-function requirement(id, frontmatter = {}) {
-  return object(id, 'requirement', { project_id: 'p', status: '待澄清', ...frontmatter });
-}
-function overview(objects, issues = [], annotations = []) {
-  return buildOverview({ objects: new Map(objects.map(item => [item.id, item])), issues, annotations }, now);
-}
-// Written on the web (by a person) or not (by an Agent or source).
-const annotation = (id, content, via = null) => ({ docPath: `${id}.md`, content, author: via ? 'alice' : 'agent', via });
 
-test('action items prioritize Agent work annotations, then pending requirements and stale work', () => {
+function requirement(id, path, frontmatter = {}, title = id) {
+  return object(id, 'requirement', path, { project_id: 'project-1', status: '待澄清', ...frontmatter }, title);
+}
+
+function overview(objects, { issues = [], webUrl } = {}) {
+  return buildOverview({ objects: new Map(objects.map(item => [item.id, item])), issues }, { webUrl });
+}
+
+test('includes only open non-archived requirements, grouped by directory relative to the project with capability tags', () => {
   const result = overview([
-    work('stale', { updated: '2026-10-01' }),
-    requirement('decision-new', { updated: '2026-10-20' }),
-    requirement('decision-old', { updated: '2026-10-02' }),
-    requirement('product', { destination: '进产品', updated: '2026-10-18' }),
-    requirement('settled', { status: '已满足', updated: '2026-01-01' }),
-    work('overlap', { updated: '2026-10-18' }),
-    object('annotated-capability', 'capability', { updated: '2026-10-10' }),
-    work('done-annotated', { progress: '已交付', updated: '2026-10-25' }),
-    work('user-only', { updated: '2026-10-25' }),
-    work('mixed', { updated: '2026-10-26' }),
-    work('cancelled', { progress: '已取消', updated: '2026-01-01' }),
-    work('done', { progress: '已交付', updated: '2026-01-01' }),
-  ], [], [annotation('overlap', '等待外部决定'), annotation('annotated-capability', '接口有问题'),
-    annotation('done-annotated', '尚待现场验证'), annotation('user-only', '给 Agent 的话', 'web'),
-    annotation('mixed', '用户不进 reason', 'web'), annotation('mixed', 'Agent 报告的问题')]);
-  assert.equal(result.version, 3);
-  assert.deepEqual(result.needsAction.map(item => [item.object.id, item.category]), [
-    ['overlap', '卡住了'], ['done-annotated', '卡住了'], ['mixed', '卡住了'],
-    ['decision-old', '等我拍板'], ['product', '等我拍板'], ['decision-new', '等我拍板'], ['stale', '停滞'],
-  ]);
-  assert.equal(result.needsAction.find(item => item.object.id === 'overlap').reason, '等待外部决定');
-  assert.equal(result.needsAction.find(item => item.object.id === 'mixed').reason, 'Agent 报告的问题');
-});
+    object('project-1', 'project', 'ontoplato/OntoPlato.md', {}, 'OntoPlato'),
+    object('project-empty', 'project', 'empty/Empty.md', {}, 'Empty'),
+    object('cap-agent', 'capability', 'ontoplato/frontend/智能体/智能体.md', { project_id: 'project-1' }, '智能体'),
+    object('cap-data', 'capability', 'ontoplato/backend/数据/数据.md', { project_id: 'project-1' }, '数据接入'),
+    object('std-1', 'standard', 'ontoplato/规范/规范.md', { project_id: 'project-1' }, '编码规范'),
+    object('work-1', 'work_item', 'ontoplato/工作/w.md', { project_id: 'project-1', progress: '实施中' }, '实施中工作'),
+    requirement('req-agent-shelved', 'ontoplato/frontend/智能体/需求/a.md', {
+      status: '搁置', updated: '2026-12-15', targets: ['cap-agent', 'cap-data', 'std-1', 'cap-agent'],
+    }, '搁置智能体需求'),
+    requirement('req-agent-clear', 'ontoplato/frontend/智能体/需求/b.md', {
+      status: '已明确', updated: '2026-12-10', targets: ['cap-agent'],
+    }, '明确智能体需求'),
+    requirement('req-agent-clarify', 'ontoplato/frontend/智能体/需求/c.md', {
+      status: '待澄清', updated: '2026-12-01',
+    }, '待澄清智能体需求'),
+    requirement('req-root-new', 'ontoplato/需求/root-new.md', {
+      status: '已明确', updated: '2026-12-14', targets: ['cap-data', 'cap-agent'],
+    }, '跨模块较新'),
+    requirement('req-root-old', 'ontoplato/需求/root-old.md', {
+      status: '已明确', updated: '2026-12-02',
+    }, '跨模块较旧'),
+    requirement('req-root-nodate', 'ontoplato/需求/root-nodate.md', {
+      status: '已明确',
+    }, '跨模块无日期'),
+    requirement('req-satisfied', 'ontoplato/frontend/智能体/需求/done.md', { status: '已满足', updated: '2026-12-15' }),
+    requirement('req-dropped', 'ontoplato/需求/drop.md', { status: '不做', updated: '2026-12-15' }),
+    requirement('req-archived', 'ontoplato/需求/archive/old.md', { status: '待澄清', updated: '2026-12-15' }),
+  ], { webUrl: 'https://infohub.example.test' });
 
-test('only undecided or product-bound pending requirements wait for the user', () => {
-  const result = overview([
-    requirement('empty-destination', { updated: '2026-10-01' }),
-    requirement('product', { destination: '进产品', updated: '2026-10-02' }),
-    requirement('blank-destination', { destination: '', updated: '2026-10-03' }),
-    requirement('custom', { destination: '交付侧定制', updated: '2026-10-04' }),
-    requirement('existing', { destination: '已有能力', updated: '2026-10-05' }),
-    requirement('clarified', { status: '已明确', updated: '2026-10-06' }),
-    requirement('shelved', { status: '搁置', updated: '2026-10-07' }),
-    requirement('satisfied', { status: '已满足', updated: '2026-10-08' }),
-    requirement('dropped', { status: '不做', updated: '2026-10-09' }),
-  ]);
-  assert.deepEqual(result.needsAction.map(item => [item.object.id, item.category]), [
-    ['empty-destination', '等我拍板'], ['product', '等我拍板'], ['blank-destination', '等我拍板'],
-  ]);
-});
+  assert.equal(result.version, 4);
+  assert.deepEqual(Object.keys(result).sort(), ['issues', 'projects', 'references', 'version']);
 
-test('archived objects never need action, whatever their annotations or progress say', () => {
-  const archivedWork = work('archived-work', { updated: '2026-01-01' });
-  archivedWork.path = '工作/archive/archived-work.md';
-  const archivedRequirement = requirement('archived-requirement', { updated: '2026-01-01' });
-  archivedRequirement.path = '需求/archive/archived-requirement.md';
-  const annotations = [{ docPath: archivedWork.path, content: '旧批注', author: 'agent', via: null }];
-  const result = overview([archivedWork, archivedRequirement, work('live-stale', { updated: '2026-10-01' })], [], annotations);
-  assert.deepEqual(result.needsAction.map(item => item.object.id), ['live-stale']);
-});
-
-test('calendar-day boundaries exclude exactly seven stale days and include delivered work through fourteen days', () => {
-  const result = overview([
-    object('p', 'project'), object('empty', 'project'),
-    work('eight', { updated: '2026-10-18' }),
-    work('seven', { updated: '2026-10-19' }),
-    work('not-started', { progress: '未开始', updated: '2026-01-01' }),
-    work('missing'), work('invalid', { updated: '2026-02-30' }),
-    work('future', { updated: '2026-10-27' }),
-    ...['2026-10-26', '2026-10-12', '2026-10-11', '2026-10-27'].map(updated =>
-      work(`delivered-${updated}`, { progress: '已交付', updated })),
-    work('cancelled-recent', { progress: '已取消', updated: '2026-10-26' }),
-    object('not-work', 'record', { progress: '已交付', project_id: 'p', updated: '2026-10-26' }),
-  ]);
-  assert.deepEqual(result.needsAction.map(item => item.object.id), ['eight']);
-  assert.equal(result.needsAction[0].category, '停滞');
-  const project = result.projects.find(item => item.id === 'p');
-  assert.equal(project.ongoingCount, 6);
-  assert.deepEqual(project.work.map(item => item.id), ['eight', 'seven', 'not-started', 'missing', 'invalid', 'future']);
-  assert.equal(project.deliveredCount, 2);
-  assert.equal(result.deliveryWindowDays, 14);
-  assert.deepEqual(result.projects.find(item => item.id === 'empty'), {
-    id: 'empty', title: 'empty', ongoingCount: 0, deliveredCount: 0, work: [],
+  const empty = result.projects.find(p => p.id === 'project-empty');
+  assert.deepEqual(empty, {
+    id: 'project-empty',
+    title: 'Empty',
+    totalCount: 0,
+    statusCounts: { 待澄清: 0, 已明确: 0, 搁置: 0 },
+    modules: [],
   });
+
+  const ontoplato = result.projects.find(p => p.id === 'project-1');
+  assert.equal(ontoplato.totalCount, 6);
+  assert.deepEqual(ontoplato.statusCounts, { 待澄清: 1, 已明确: 4, 搁置: 1 });
+  assert.deepEqual(ontoplato.modules.map(m => [m.key, m.title]), [
+    ['frontend/智能体', 'frontend/智能体'],
+    ['', '跨模块（项目级）'],
+  ]);
+
+  const agentReqs = ontoplato.modules[0].requirements;
+  assert.deepEqual(agentReqs.map(r => [r.id, r.status]), [
+    ['req-agent-clarify', '待澄清'],
+    ['req-agent-clear', '已明确'],
+    ['req-agent-shelved', '搁置'],
+  ]);
+  assert.deepEqual(agentReqs[2], {
+    id: 'req-agent-shelved',
+    title: '搁置智能体需求',
+    status: '搁置',
+    updated: '2026-12-15',
+    path: 'ontoplato/frontend/智能体/需求/a.md',
+    url: 'https://infohub.example.test/o/req-agent-shelved',
+    capabilities: [
+      { id: 'cap-agent', title: '智能体', path: 'ontoplato/frontend/智能体/智能体.md', url: 'https://infohub.example.test/o/cap-agent' },
+      { id: 'cap-data', title: '数据接入', path: 'ontoplato/backend/数据/数据.md', url: 'https://infohub.example.test/o/cap-data' },
+    ],
+  });
+
+  assert.deepEqual(ontoplato.modules[1].requirements.map(r => [r.id, r.updated]), [
+    ['req-root-new', '2026-12-14'],
+    ['req-root-old', '2026-12-02'],
+    ['req-root-nodate', null],
+  ]);
 });
 
-test('Agent annotation keeps its full source; unknown dates sort last without creating stale claims', () => {
-  const content = '待核实😀'.repeat(20);
-  const result = overview([
-    work('unknown'), work('dated', { updated: '2026-10-25' }),
-    work('missing-date'), work('bad-date', { updated: 'yesterday' }),
-  ], [], [annotation('unknown', content), annotation('dated', '先处理')]);
-  assert.deepEqual(result.needsAction.map(item => item.object.id), ['dated', 'unknown']);
-  assert.equal(result.needsAction[1].reason, [...content].slice(0, 50).join('') + '…');
-});
-
-test('user-only annotations do not suppress other action rules and old metadata has no compatibility path', () => {
-  const result = overview([
-    requirement('user-decision'), work('user-stale', { updated: '2026-01-01' }),
-    work('old-field', { attention: 'obsolete' }),
-  ], [], [annotation('user-decision', 'note', 'web'), annotation('user-stale', 'note', 'web')]);
-  assert.deepEqual(result.needsAction.map(item => [item.object.id, item.category]), [['user-decision', '等我拍板'], ['user-stale', '停滞']]);
-});
-
-test('unresolved project references retain work alongside the index issue instead of dropping it', () => {
-  const issues = [{ path: 'orphan.md', message: '所属项目无法解析' }];
-  const result = overview([work('orphan', { project_id: 'missing-project' })], issues);
+test('unresolved project references retain requirements alongside the index issue instead of dropping them', () => {
+  const issues = [{ path: 'orphan/需求/a.md', message: '所属项目无法解析' }];
+  const result = overview([requirement('orphan', 'orphan/需求/a.md', { project_id: 'missing-project' })], { issues });
   assert.equal(result.projects[0].id, 'missing-project');
-  assert.equal(result.projects[0].ongoingCount, 1);
+  assert.equal(result.projects[0].totalCount, 1);
+  assert.equal(result.projects[0].modules[0].title, 'orphan');
   assert.deepEqual(result.issues, issues);
 });
 
-
 test('the reference map uses every indexed object, preserves exact paths and refreshes titles without reconstructing ontology data', () => {
-  const current = object('project-1', 'project');
-  current.title = '中文项目'; current.path = '中文 空格/项目 #1.md';
-  const result = overview([current, object('capability-1', 'capability')]);
+  const current = object('project-1', 'project', '中文 空格/项目 #1.md', {}, '中文项目');
+  const result = overview([current, object('capability-1', 'capability', 'capability-1.md')]);
   assert.deepEqual(result.references, {
     'project-1': { title: '中文项目', path: '中文 空格/项目 #1.md' },
     'capability-1': { title: 'capability-1', path: 'capability-1.md' },
   });
   assert.equal(Object.hasOwn(result.references, 'unknown'), false);
-  current.title = '新标题'; current.path = '移动/项目.md';
+  current.title = '新标题';
+  current.path = '移动/项目.md';
   assert.deepEqual(overview([current]).references, {
     'project-1': { title: '新标题', path: '移动/项目.md' },
   });

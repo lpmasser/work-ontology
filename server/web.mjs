@@ -171,7 +171,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
         await safePath(files.root, MODEL_PATH);
         try {
           const vault = await loadVault(files.root);
-          const output = route === '/api/overview' ? buildOverview(vault.index, new Date(), { webUrl: origin }) : route === '/api/find' ? queryFind(vault, url.searchParams.getAll('arg'), { webUrl: origin }).snapshot
+          const output = route === '/api/overview' ? buildOverview(vault.index, { webUrl: origin }) : route === '/api/find' ? queryFind(vault, url.searchParams.getAll('arg'), { webUrl: origin }).snapshot
             : route === '/api/get' ? queryGet(vault, url.searchParams.get('target'), { webUrl: origin }) : queryAround(vault, url.searchParams.getAll('arg'), { webUrl: origin });
           send(res, 200, output); return;
         } catch (error) { throw new HttpError(400, 'QUERY_ERROR', error.message); }

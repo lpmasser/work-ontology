@@ -248,7 +248,7 @@ test('authentication, path boundary, full text and JSON query parity with CLI', 
     const cli = await run('node', [path.resolve(import.meta.dirname, '../cli/infohub.mjs'), '--root', f.workspace, ...cliArgs], { env: { HOME: cliHome, USERPROFILE: cliHome } });
     assert.deepEqual(await api.json(), JSON.parse(cli.stdout));
   }
-  evidence('http-cli-json-parity', { queries: ['find v1', 'get v1', 'around v1', 'overview v3', 'sync status v1'], unauthenticated: 401 });
+  evidence('http-cli-json-parity', { queries: ['find v1', 'get v1', 'around v1', 'overview v4', 'sync status v1'], unauthenticated: 401 });
   assert.equal((await f.request('/api/logout', { method: 'POST' })).status, 200);
   assert.equal((await f.request('/api/session')).status, 401);
 });
@@ -335,8 +335,6 @@ test('web annotations go to main at once through the sync, leave documents and u
   assert.deepEqual(listed.annotations.map(a => [a.author, a.state, a.deletable]), [['lpmasser', 'anchored', true], ['某线主控', 'whole', false]]);
   const main = await (await f.request('/api/annotations?source=main&path=docs%2Fproject.md')).json();
   assert.deepEqual(main.annotations.map(a => a.deletable), [false, false]);
-  const overview = await (await f.request('/api/overview?source=workspace')).json();
-  assert.deepEqual(overview.needsAction.filter(item => item.category === '卡住了').map(item => [item.object.id, item.reason]), [['work-1', '卡住了']]);
 
   assert.equal((await f.request('/api/annotations?source=workspace&id=2026-12-02-agent001', { method: 'DELETE' })).status, 403);
   assert.equal((await f.request('/api/annotations?source=main', { method: 'POST', body: '{}' })).status, 403);
