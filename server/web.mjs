@@ -16,6 +16,7 @@ import { prepareWorkspace } from './web-workspaces.mjs';
 import { Files, HttpError, etag, contentType, safePath, filePath } from './web-files.mjs';
 import { WorkspaceEvents } from './web-events.mjs';
 import { serveStatic } from './web-static.mjs';
+import { createMcpHandler } from './web-mcp.mjs';
 
 const MAX_BODY = 32 * 1024 * 1024;
 const VERSION = /^"sha256-[a-f0-9]{64}"$/;
@@ -99,6 +100,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
     }
   }
   const { shared } = config;
+  const mcp = config.mcp !== undefined ? createMcpHandler(config.mcp, { shared, workspaceRoot, origin }) : null;
   const workspaces = new Map();
   function workspace(username) {
     if (!workspaces.has(username)) {
@@ -125,6 +127,7 @@ export async function createWebServer(config, { eventIntervalMs = 30000 } = {}) 
       }
       const url = new URL(req.url, origin), route = url.pathname;
       if (req.method === 'GET' && route === '/health') { send(res, 200, { ok: true }); return; }
+      if (mcp && route === '/mcp') { await mcp.handle(req, res); return; }
       const isAPI = route === '/api' || route.startsWith('/api/');
       if (req.method === 'GET' && !isAPI && staticDir) { await serveStatic(staticDir, route, req, res); return; }
       if (req.method === 'GET' && route === '/') {

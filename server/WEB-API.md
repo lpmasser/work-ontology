@@ -324,7 +324,7 @@ files 事件覆盖 HTTP 写入、外部文件变更以及同一后台同步的 G
 
 `staticDir` 是可选的绝对目录，必须存在、可读，并与全部用户 workspace 分离。文件公开提供，无需会话；该目录只放前端构建产物，不放凭据或 InfoHub 内容。未配置时保持 `/` 占位页和其他非 API 路径 404。配置后：
 
-- `GET /` 读取 `index.html`，非 `/api`、`/api/` 的 GET 按 URL 路径读取静态文件；找不到文件或路径是目录时回退到根 `index.html`，支持 SPA 深层路由和尾斜杠。
+- `GET /` 读取 `index.html`，非 `/api`、`/api/`（及启用时的 `/mcp`）的 GET 按 URL 路径读取静态文件；找不到文件或路径是目录时回退到根 `index.html`，支持 SPA 深层路由和尾斜杠。
 - `/health` 始终返回健康 JSON，API 始终校验会话，API 错误不会回退成 HTML。只支持 GET 静态读取。
 - JS、CSS、HTML、字体、WASM、图片等按扩展名提供 Content-Type，响应有 `nosniff`、原字节 ETag、`Cache-Control: no-cache`；客户端可用 If-None-Match 得到 304。静态资源不附加文档内容接口的 sandbox CSP，以便前端脚本正常运行。
 - 禁止隐藏路径、反斜杠、穿越目录与符号链接。没有 `index.html` 且请求也没有对应文件时返回 404，明确表示产物未部署。
@@ -332,6 +332,18 @@ files 事件覆盖 HTTP 写入、外部文件变更以及同一后台同步的 G
 前端从独立仓库构建。将输出目录内的 index.html 和静态资源放入 `staticDir`，文件及路径须允许 Web 容器用户读取与遍历。
 
 部署产物无需重建镜像或重启容器。先上传带内容哈希的新资源，最后通过同一目录下的临时文件 rename 更新 `index.html`；回退 SPA 路由和新资源随下一次请求立即生效。保持宿主机 static 目录本身不变（不要替换目录 inode），并保留仍可能被已打开页面引用的旧哈希资源，确认无需回退后再清理。初次未放前端时已有占位 index.html，可由真实构建入口替换。
+
+## 只读 MCP 入口（可选，仅共享库）
+
+在 Web 配置中添加 `mcp` 且 `shared: true` 时，服务暴露 `POST /mcp`（Streamable HTTP，JSON-RPC 2.0，无状态）。未配置 `mcp` 时不启用该入口；`shared: false` 时禁止配置 `mcp`。
+
+- **鉴权**：每个请求都要求 `Authorization: Bearer <令牌>`，服务端将令牌 SHA-256 哈希后与配置中的 `tokenHash` 常量时间比对；缺失或无效返回 `401` 与 `WWW-Authenticate: Bearer`。MCP 令牌不能访问 `/api/*`，浏览器会话 cookie 也不能访问 `/mcp`。非 `POST` 请求返回 `405`（`Allow: POST`）。
+- **工具**：只提供三个只读工具，复用 `core/query.mjs`，与 CLI `find`/`get`/`around` 语义一致，不提供任何写操作或批注：
+  - `infohub_find`：参数 `text`、`type`、`project`、`where`、`where_not`、`has`（至少一项），返回 `{ version, objects, issues }`。
+  - `infohub_get`：参数 `target`（对象 ID 或相对路径），返回 `{ version, object, body, issues }`。
+  - `infohub_around`：参数 `targets`、`relation`、`direction`、`include_archived`，返回 `{ version, from, groups, issues }`。
+- **范围与脱敏**：由服务端按令牌绑定的 `scope`（`projectId` 与允许的 `types`）强制执行；始终排除 `ontology/` 与本库规则文件；`requirement` 正文及全文检索均去掉标题以“来源”开头的各节（含其下子节），其余类型正文原样；范围外对象一律按不存在处理，不返回批注，也不泄露范围外文件的 `issues`。
+- **内容来源**：从 `workspaceRoot` 下各已登记用户副本中选取最近一次 `lastFetch` 且含 `refs/infohub/remote/main` 的副本，直接按 Git 提交对象读取已发布的 `main`，不读任何用户工作区未提交内容。
 
 ## 服务配置与运行
 

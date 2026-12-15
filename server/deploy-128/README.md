@@ -23,3 +23,28 @@ docker compose -f server/deploy-128/compose.yaml exec -T web node server/revoke-
 移除项目成员后清掉其网页会话。重装 OntoPlato 栈时保留 `infohub-team` 和
 `/srv/infohub-team`。重装 128 系统前先停 Compose，将该目录备份到系统盘之外，
 保留权限、所有者、会话文件和副本内的 `.git`；恢复到原路径后再启动。
+
+## 只读 MCP 入口（OntoPlato 反馈评估智能体）
+
+在持久目录 `settings/web.json` 中增加 `mcp` 配置段后，服务暴露只读 Streamable HTTP 入口 `http://10.100.30.128:8099/mcp`（鉴权头 `Authorization: Bearer <令牌>`）。配置里只存令牌的 SHA-256 哈希，不存明文：
+
+```sh
+node -e "import('node:crypto').then(({randomBytes,createHash})=>{const t=randomBytes(32).toString('hex');console.log('token:',t);console.log('tokenHash:',createHash('sha256').update(t).digest('hex'));})"
+```
+
+将生成的 `tokenHash` 填入 `settings/web.json`（明文 `token` 只填到 OntoPlato 外部 MCP 配置的 `Authorization: Bearer <token>` 请求头）：
+
+```json
+  "mcp": {
+    "tokens": [
+      {
+        "name": "ontoplato-feedback-evaluator",
+        "tokenHash": "<64位小写SHA-256十六进制>",
+        "scope": {
+          "projectId": "project-53697029",
+          "types": ["project", "capability", "standard", "version", "requirement"]
+        }
+      }
+    ]
+  }
+```
