@@ -10,8 +10,12 @@ function requirement(id, path, frontmatter = {}, title = id) {
   return object(id, 'requirement', path, { project_id: 'project-1', status: '待澄清', ...frontmatter }, title);
 }
 
-function overview(objects, { issues = [], webUrl } = {}) {
-  return buildOverview({ objects: new Map(objects.map(item => [item.id, item])), issues }, { webUrl });
+function overview(objects, { issues = [], model, webUrl } = {}) {
+  return buildOverview({ objects: new Map(objects.map(item => [item.id, item])), issues }, { model, webUrl });
+}
+
+function modelWithStatuses(values) {
+  return { objectTypes: { requirement: { properties: { status: { values } } } } };
 }
 
 test('includes only open non-archived requirements, grouped by directory relative to the project with capability tags', () => {
@@ -28,6 +32,9 @@ test('includes only open non-archived requirements, grouped by directory relativ
     requirement('req-agent-clear', 'ontoplato/frontend/智能体/需求/b.md', {
       status: '已明确', updated: '2026-12-10', targets: ['cap-agent'],
     }, '明确智能体需求'),
+    requirement('req-agent-decision', 'ontoplato/frontend/智能体/需求/d.md', {
+      status: '待决策', updated: '2026-12-12', targets: ['cap-agent'],
+    }, '待决策智能体需求'),
     requirement('req-agent-clarify', 'ontoplato/frontend/智能体/需求/c.md', {
       status: '待澄清', updated: '2026-12-01',
     }, '待澄清智能体需求'),
@@ -43,7 +50,10 @@ test('includes only open non-archived requirements, grouped by directory relativ
     requirement('req-satisfied', 'ontoplato/frontend/智能体/需求/done.md', { status: '已满足', updated: '2026-12-15' }),
     requirement('req-dropped', 'ontoplato/需求/drop.md', { status: '不做', updated: '2026-12-15' }),
     requirement('req-archived', 'ontoplato/需求/archive/old.md', { status: '待澄清', updated: '2026-12-15' }),
-  ], { webUrl: 'https://infohub.example.test' });
+  ], {
+    model: modelWithStatuses(['待澄清', '待决策', '已明确', '已满足', '搁置', '不做']),
+    webUrl: 'https://infohub.example.test',
+  });
 
   assert.equal(result.version, 4);
   assert.deepEqual(Object.keys(result).sort(), ['issues', 'projects', 'references', 'version']);
@@ -53,13 +63,14 @@ test('includes only open non-archived requirements, grouped by directory relativ
     id: 'project-empty',
     title: 'Empty',
     totalCount: 0,
-    statusCounts: { 待澄清: 0, 已明确: 0, 搁置: 0 },
+    statusCounts: { 待澄清: 0, 待决策: 0, 已明确: 0, 搁置: 0 },
     modules: [],
   });
+  assert.deepEqual(Object.keys(empty.statusCounts), ['待澄清', '待决策', '已明确', '搁置']);
 
   const ontoplato = result.projects.find(p => p.id === 'project-1');
-  assert.equal(ontoplato.totalCount, 6);
-  assert.deepEqual(ontoplato.statusCounts, { 待澄清: 1, 已明确: 4, 搁置: 1 });
+  assert.equal(ontoplato.totalCount, 7);
+  assert.deepEqual(ontoplato.statusCounts, { 待澄清: 1, 待决策: 1, 已明确: 4, 搁置: 1 });
   assert.deepEqual(ontoplato.modules.map(m => [m.key, m.title]), [
     ['frontend/智能体', 'frontend/智能体'],
     ['', '跨模块（项目级）'],
@@ -68,10 +79,11 @@ test('includes only open non-archived requirements, grouped by directory relativ
   const agentReqs = ontoplato.modules[0].requirements;
   assert.deepEqual(agentReqs.map(r => [r.id, r.status]), [
     ['req-agent-clarify', '待澄清'],
+    ['req-agent-decision', '待决策'],
     ['req-agent-clear', '已明确'],
     ['req-agent-shelved', '搁置'],
   ]);
-  assert.deepEqual(agentReqs[2], {
+  assert.deepEqual(agentReqs[3], {
     id: 'req-agent-shelved',
     title: '搁置智能体需求',
     status: '搁置',
@@ -113,4 +125,13 @@ test('the reference map uses every indexed object, preserves exact paths and ref
   assert.deepEqual(overview([current]).references, {
     'project-1': { title: '新标题', path: '移动/项目.md' },
   });
+});
+
+test('statusCounts follows the vault model open statuses and omits 待决策 when not enabled', () => {
+  const result = overview([
+    object('project-1', 'project', 'proj/P.md', {}, 'P'),
+    requirement('req-1', 'proj/需求/a.md', { status: '待澄清', updated: '2026-12-16' }, '待澄清项'),
+  ], { model: modelWithStatuses(['待澄清', '已明确', '已满足', '搁置', '不做']) });
+  assert.deepEqual(Object.keys(result.projects[0].statusCounts), ['待澄清', '已明确', '搁置']);
+  assert.deepEqual(result.projects[0].statusCounts, { 待澄清: 1, 已明确: 0, 搁置: 0 });
 });

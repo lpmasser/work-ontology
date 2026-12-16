@@ -3,9 +3,13 @@ import { isArchivedPath } from './engine.js';
 import { withObjectUrl } from './links.mjs';
 
 const CLOSED_STATUSES = new Set(['已满足', '不做']);
-const DEFAULT_STATUSES = ['待澄清', '已明确', '搁置'];
-const STATUS_ORDER = new Map(DEFAULT_STATUSES.map((status, index) => [status, index]));
+const DEFAULT_STATUSES = ['待澄清', '待决策', '已明确', '搁置'];
 const PROJECT_LEVEL_MODULE_TITLE = '跨模块（项目级）';
+
+function openStatuses(model) {
+  const values = model?.objectTypes?.requirement?.properties?.status?.values;
+  return Array.isArray(values) ? values.filter(status => !CLOSED_STATUSES.has(status)) : DEFAULT_STATUSES;
+}
 
 function dirOf(filePath) {
   const slash = filePath.lastIndexOf('/');
@@ -36,14 +40,16 @@ function updatedTime(value) {
   return isISODate(value) ? Date.parse(value) : -Infinity;
 }
 
-function compareRequirements(a, b) {
-  const statusDiff = (STATUS_ORDER.get(a.status) ?? STATUS_ORDER.size)
-    - (STATUS_ORDER.get(b.status) ?? STATUS_ORDER.size);
-  if (statusDiff !== 0) return statusDiff;
-  const timeA = updatedTime(a.updated);
-  const timeB = updatedTime(b.updated);
-  if (timeA !== timeB) return timeB - timeA;
-  return a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id);
+function compareRequirements(statusOrder) {
+  return (a, b) => {
+    const statusDiff = (statusOrder.get(a.status) ?? statusOrder.size)
+      - (statusOrder.get(b.status) ?? statusOrder.size);
+    if (statusDiff !== 0) return statusDiff;
+    const timeA = updatedTime(a.updated);
+    const timeB = updatedTime(b.updated);
+    if (timeA !== timeB) return timeB - timeA;
+    return a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id);
+  };
 }
 
 function compareModules(a, b) {
@@ -52,17 +58,19 @@ function compareModules(a, b) {
   return a.key.localeCompare(b.key, 'zh-CN');
 }
 
-function createProjectEntry(id, title) {
+function createProjectEntry(id, title, statuses) {
   return {
     id,
     title,
     totalCount: 0,
-    statusCounts: Object.fromEntries(DEFAULT_STATUSES.map(status => [status, 0])),
+    statusCounts: Object.fromEntries(statuses.map(status => [status, 0])),
     modules: new Map(),
   };
 }
 
-export function buildOverview(index, { webUrl } = {}) {
+export function buildOverview(index, { model, webUrl } = {}) {
+  const statuses = openStatuses(model);
+  const statusOrder = new Map(statuses.map((status, i) => [status, i]));
   const objectsById = new Map();
   for (const object of index.objects.values()) {
     objectsById.set(object.id, withObjectUrl(object, webUrl));
@@ -71,7 +79,7 @@ export function buildOverview(index, { webUrl } = {}) {
   const projects = new Map(
     objects
       .filter(object => object.type === 'project')
-      .map(project => [project.id, createProjectEntry(project.id, project.title)]),
+      .map(project => [project.id, createProjectEntry(project.id, project.title, statuses)]),
   );
 
   for (const object of objects) {
@@ -82,7 +90,7 @@ export function buildOverview(index, { webUrl } = {}) {
     const projectId = object.frontmatter.project_id;
     const projectObject = objectsById.get(projectId);
     // Keep requirements with an unresolved project visible; the index reports the broken reference in issues.
-    if (!projects.has(projectId)) projects.set(projectId, createProjectEntry(projectId, projectId));
+    if (!projects.has(projectId)) projects.set(projectId, createProjectEntry(projectId, projectId, statuses));
     const project = projects.get(projectId);
 
     const seenCapabilities = new Set();
@@ -126,7 +134,7 @@ export function buildOverview(index, { webUrl } = {}) {
           .sort(compareModules)
           .map(group => ({
             ...group,
-            requirements: group.requirements.sort(compareRequirements),
+            requirements: group.requirements.sort(compareRequirements(statusOrder)),
           })),
       })),
     issues: index.issues,

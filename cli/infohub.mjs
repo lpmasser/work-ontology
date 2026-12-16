@@ -161,7 +161,7 @@ function handleFind(vaults, findArgs) {
 }
 
 function handleOverview(vault, config) {
-  console.log(JSON.stringify(buildOverview(vault.index, { webUrl: config?.webUrl })));
+  console.log(JSON.stringify(buildOverview(vault.index, { model: vault.model, webUrl: config?.webUrl })));
 }
 
 const ANCHOR_TEXT = {

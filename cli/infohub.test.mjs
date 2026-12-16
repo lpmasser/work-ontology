@@ -549,6 +549,7 @@ test('overview groups open non-archived requirements by module and reloads chang
     assert.equal(overview.version, 4);
     assert.deepEqual(Object.keys(overview).sort(), ['issues', 'projects', 'references', 'version']);
     assert.deepEqual(overview.projects.map(project => project.totalCount), [4, 0]);
+    assert.deepEqual(Object.keys(overview.projects[0].statusCounts), ['待澄清', '已明确', '搁置']);
     const alphaReqs = overview.projects[0].modules.flatMap(group => group.requirements);
     assert.deepEqual(alphaReqs.map(item => item.id), ['req-2', 'req-1', 'req-3', 'req-4']);
     assert.deepEqual(overview.issues, found.issues);
@@ -567,6 +568,49 @@ test('overview groups open non-archived requirements by module and reloads chang
   } finally {
     await Promise.all([root, home].map(p => rm(p, { recursive: true, force: true })));
   }
+});
+
+test('brief and overview support 待决策 alongside 待澄清 when enabled by the vault model', async t => {
+  const root = await createFixture();
+  const home = await mkdtemp(path.join(tmpdir(), 'home-decision-'));
+  t.after(() => Promise.all([root, home].map(p => rm(p, { recursive: true, force: true }))));
+
+  const modelPath = path.join(root, 'ontology', 'ontology.json');
+  const model = JSON.parse(await readFile(modelPath, 'utf8'));
+  model.objectTypes.requirement.properties.status.values = ['待澄清', '待决策', '已明确', '已满足', '搁置', '不做'];
+  await writeFile(modelPath, JSON.stringify(model, null, 2), 'utf8');
+
+  await writeFile(
+    path.join(root, 'docs', 'req-decision.md'),
+    '---\nontology_id: "req-decision"\nontology_type: "requirement"\ntitle: "是否纳入多域迁移"\nproject_id: "project-1"\nstatus: "待决策"\nupdated: "2026-12-16"\n---\n# 是否纳入多域迁移\n',
+    'utf8',
+  );
+  await writeFile(
+    path.join(root, 'docs', 'req-decision-custom.md'),
+    '---\nontology_id: "req-decision-custom"\nontology_type: "requirement"\ntitle: "交付侧待决策"\nproject_id: "project-1"\nstatus: "待决策"\ndestination: "交付侧定制"\nupdated: "2026-12-16"\n---\n# 交付侧待决策\n',
+    'utf8',
+  );
+  await writeFile(
+    path.join(root, 'docs', 'archive', 'req-decision-archived.md'),
+    '---\nontology_id: "req-decision-archived"\nontology_type: "requirement"\ntitle: "已归档待决策"\nproject_id: "project-1"\nstatus: "待决策"\nupdated: "2026-12-16"\n---\n# 已归档待决策\n',
+    'utf8',
+  );
+
+  const brief = await runCli(['--root', root, 'brief', 'project-1'], home);
+  assert.equal(brief.code, 0);
+  assert.ok(brief.stdout.includes('是否纳入多域迁移 [待决策] — docs/req-decision.md'));
+  assert.ok(brief.stdout.includes('导出报表 [待澄清] — docs/req1.md'));
+  assert.ok(!brief.stdout.includes('交付侧待决策'));
+  assert.ok(!brief.stdout.includes('已归档待决策'));
+  assert.ok(!brief.stdout.includes('已明确需求'));
+
+  const ov = await runCli(['--root', root, 'overview'], home);
+  assert.equal(ov.code, 0);
+  const parsed = JSON.parse(ov.stdout);
+  assert.deepEqual(Object.keys(parsed.projects[0].statusCounts), ['待澄清', '待决策', '已明确', '搁置']);
+  assert.deepEqual(parsed.projects[0].statusCounts, { 待澄清: 3, 待决策: 2, 已明确: 1, 搁置: 0 });
+  const reqOrder = parsed.projects[0].modules.flatMap(g => g.requirements).map(r => r.status);
+  assert.deepEqual(reqOrder, ['待澄清', '待澄清', '待澄清', '待决策', '待决策', '已明确']);
 });
 
 test('check resolves cwd-relative and absolute paths and rejects missing, outside or unmodeled paths', async t => {

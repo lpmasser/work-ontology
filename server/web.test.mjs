@@ -76,8 +76,12 @@ async function fixture(t, twoUsers = false, withStatic = false, { login = true, 
   await writeFile(path.join(workspace, 'ontology/ontology.json'), JSON.stringify({
     folders: ['ontology', 'docs'], primaryKey: 'ontology_id',
     properties: { ontology_id: { type: 'text', required: true }, ontology_type: { type: 'text', required: true }, title: { type: 'text', required: true } },
-    objectTypes: { project: { properties: {} }, work_item: { properties: { project_id: { type: 'id', required: true }, requirement: { type: 'text', required: true }, progress: { type: 'text', required: true } } } },
-    relations: { belongs_to: { sourceTypes: ['work_item'], sourceField: 'project_id', targetTypes: ['project'], targetField: 'ontology_id', cardinality: 'many-to-one', outgoingLabel: '项目', incomingLabel: '工作' } },
+    objectTypes: {
+      project: { properties: {} },
+      requirement: { properties: { project_id: { type: 'id', required: true }, status: { type: 'text', required: true, values: ['待澄清', '已明确', '已满足', '搁置', '不做'] } } },
+      work_item: { properties: { project_id: { type: 'id', required: true }, requirement: { type: 'text', required: true }, progress: { type: 'text', required: true } } },
+    },
+    relations: { belongs_to: { sourceTypes: ['requirement', 'work_item'], sourceField: 'project_id', targetTypes: ['project'], targetField: 'ontology_id', cardinality: 'many-to-one', outgoingLabel: '项目', incomingLabel: '工作' } },
   }));
   await writeFile(path.join(workspace, 'docs/project.md'), '---\nontology_id: project-1\nontology_type: project\ntitle: Project\n---\nSearch needle\n');
   await writeFile(path.join(workspace, 'docs/work.md'), '---\nontology_id: work-1\nontology_type: work_item\ntitle: Work\nproject_id: project-1\nrequirement: 已明确\nprogress: 实施中\n---\n');
@@ -246,7 +250,9 @@ test('authentication, path boundary, full text and JSON query parity with CLI', 
     await mkdir(path.join(cliHome, '.config/infohub'), { recursive: true });
     await writeFile(path.join(cliHome, '.config/infohub/config.json'), JSON.stringify({ repositories: [{ root: f.workspace, repository: 'fixture', webUrl: origin }] }));
     const cli = await run('node', [path.resolve(import.meta.dirname, '../cli/infohub.mjs'), '--root', f.workspace, ...cliArgs], { env: { HOME: cliHome, USERPROFILE: cliHome } });
-    assert.deepEqual(await api.json(), JSON.parse(cli.stdout));
+    const apiJson = await api.json();
+    assert.deepEqual(apiJson, JSON.parse(cli.stdout));
+    if (route.startsWith('/api/overview')) assert.deepEqual(Object.keys(apiJson.projects[0].statusCounts), ['待澄清', '已明确', '搁置']);
   }
   evidence('http-cli-json-parity', { queries: ['find v1', 'get v1', 'around v1', 'overview v4', 'sync status v1'], unauthenticated: 401 });
   assert.equal((await f.request('/api/logout', { method: 'POST' })).status, 200);

@@ -255,7 +255,7 @@ around v1：
 
 `direction` 为 `out|in`；group 保留 total=0 的合法组，客户端按需要展示；无适用关系时可为空数组。对象定义还可能带 progress。
 
-overview v4（需求总览：每个项目下未归档且状态不是 `已满足`/`不做` 的需求，按需求文件相对项目根目录的所在目录分组，项目根目录下归入 `跨模块（项目级）`，每条附 `targets` 指向的能力页标签）：
+overview v4（需求总览：每个项目下未归档且状态不是 `已满足`/`不做` 的需求，按需求文件相对项目根目录的所在目录分组，项目根目录下归入 `跨模块（项目级）`，每条附 `targets` 指向的能力页标签；`statusCounts` 的键与顺序跟随本库模型 `requirement.status.values` 中的未关闭状态，例如 `待澄清`、`待决策`（库模型启用时）、`已明确`、`搁置`）：
 
 ```text
 {
@@ -263,7 +263,7 @@ overview v4（需求总览：每个项目下未归档且状态不是 `已满足`
   references: { [objectId]: {title, path, url?} },
   projects: [{
     id, title, totalCount,
-    statusCounts: { "待澄清": number, "已明确": number, "搁置": number },
+    statusCounts: { [status]: number },
     modules: [{
       key: string,
       title: string,

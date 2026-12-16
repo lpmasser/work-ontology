@@ -186,10 +186,12 @@ export function isUnfinishedWork(object) {
   return object.type === 'work_item' && !['已交付', '已取消'].includes(object.frontmatter.progress);
 }
 
+const DECISION_STATUSES = new Set(['待决策', '待澄清']);
+
 export function needsUserDecision(object) {
   const { status, destination } = object.frontmatter;
   return object.type === 'requirement'
-    && status === '待澄清'
+    && DECISION_STATUSES.has(status)
     && (destination == null || destination === '' || destination === '进产品')
     && !isArchivedPath(object.path);
 }
