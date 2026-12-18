@@ -321,6 +321,35 @@ async function mcpFixture(t) {
       '故意制造范围外的主键重复 issue，验证不泄漏到 MCP。',
       '',
     ].join('\n'),
+    'ontoplato/工作/进度助手实施.md': [
+      '---',
+      'ontology_id: work_item-60000001',
+      'ontology_type: work_item',
+      'title: WORK_TITLE_SECRET_ACTIVE',
+      'project_id: project-53697029',
+      'progress: 实施中',
+      'requirement_ids:',
+      '  - requirement-47960249',
+      'plugins:',
+      '  codexhost:',
+      '    owner_thread: codex://threads/OWNER_THREAD_SECRET',
+      '---',
+      '工作正文 WORK_BODY_SECRET_ACTIVE',
+      '',
+    ].join('\n'),
+    'ontoplato/工作/archive/已交付工作.md': [
+      '---',
+      'ontology_id: work_item-60000002',
+      'ontology_type: work_item',
+      'title: WORK_TITLE_SECRET_ARCHIVED',
+      'project_id: project-53697029',
+      'progress: 已交付',
+      'requirement_ids:',
+      '  - requirement-47960249',
+      '---',
+      '归档工作正文 WORK_BODY_SECRET_ARCHIVED',
+      '',
+    ].join('\n'),
     'ontoplato/方法/部署方法.md': [
       '---',
       'ontology_id: method-20000001',
@@ -373,6 +402,15 @@ async function mcpFixture(t) {
       'status: 已明确',
       '---',
       '其他项目需求内容 OTHER_REQ_SECRET',
+      '',
+    ].join('\n'),
+    '.infohub/批注/2026-12-16-abcdef02.md': [
+      '---',
+      'target: work_item-60000001',
+      'author: alice',
+      'created: 2026-12-16T06:00:00.000Z',
+      '---',
+      '工作批注 WORK_ANNOTATION_SECRET',
       '',
     ].join('\n'),
     '.infohub/批注/2026-12-15-abcdef01.md': [
@@ -669,6 +707,70 @@ test('MCP enforces OntoPlato read-only scope across find, get, around, strips re
   const fresh = await f.callTool('infohub_get', { target: 'requirement-55555555' });
   assert.equal(fresh.isError, false);
   assert.match(fresh.data.body, /刚推上 main 的正文/);
+});
+
+test('MCP requirements carry only the progress counts of the work serving them, and {} when no work serves them', async t => {
+  const f = await mcpFixture(t);
+  const linked = { 实施中: 1, 已交付: 1 };
+  const responses = [];
+  const call = async (name, args) => {
+    const res = await f.callTool(name, args);
+    assert.equal(res.isError, false, res.text);
+    responses.push(res.text);
+    return res.data;
+  };
+
+  // Active and archived work both count; a requirement nothing serves gets {}, never an inferred status.
+  const found = await call('infohub_find', { type: 'requirement' });
+  assert.deepEqual(Object.fromEntries(found.objects.map(object => [object.id, object.linked_work_progress])), {
+    'requirement-47960249': linked,
+    'requirement-90000001': {},
+  });
+  assert.equal(found.objects[0].frontmatter.linked_work_progress, undefined);
+
+  const got = await call('infohub_get', { target: 'requirement-47960249' });
+  assert.deepEqual(got.object.linked_work_progress, linked);
+  assert.deepEqual((await call('infohub_get', { target: 'requirement-90000001' })).object.linked_work_progress, {});
+
+  const around = await call('infohub_around', { targets: ['requirement-47960249', 'capability-81479006'], include_archived: true });
+  assert.deepEqual(around.from.find(object => object.id === 'requirement-47960249').linked_work_progress, linked);
+  const neighbours = around.groups.flatMap(group => group.objects).filter(object => object.type === 'requirement');
+  assert.deepEqual(Object.fromEntries(neighbours.map(object => [object.id, object.linked_work_progress])), {
+    'requirement-47960249': linked,
+    'requirement-90000001': {},
+  });
+  await call('infohub_around', { targets: ['requirement-47960249'], relation: 'serves' });
+
+  // Nothing about the work itself leaks: no ID, title, path, body, plugin field or annotation.
+  for (const text of responses) {
+    for (const secret of [
+      'work_item-60000001',
+      'work_item-60000002',
+      'WORK_TITLE_SECRET_ACTIVE',
+      'WORK_TITLE_SECRET_ARCHIVED',
+      '工作/',
+      'WORK_BODY_SECRET',
+      'owner_thread',
+      'OWNER_THREAD_SECRET',
+      'WORK_ANNOTATION_SECRET',
+    ]) assert.doesNotMatch(text, new RegExp(secret), `work detail leaked: ${secret}`);
+  }
+
+  // find cannot select requirements by any work field, and work stays unreachable directly.
+  for (const args of [
+    { where: ['progress=实施中'] },
+    { where: ['requirement_ids=requirement-47960249'] },
+    { has: ['linked_work_progress'] },
+    { has: ['owner_thread'] },
+    { text: 'WORK_TITLE_SECRET_ACTIVE' },
+  ]) {
+    assert.deepEqual((await call('infohub_find', args)).objects, [], JSON.stringify(args));
+  }
+  for (const target of ['work_item-60000001', 'ontoplato/工作/archive/已交付工作.md']) {
+    const res = await f.callTool('infohub_get', { target });
+    assert.equal(res.isError, true);
+    assert.match(res.text, /找不到对象/);
+  }
 });
 
 test('stripSourceSections preserves non-source content untouched and removes all headings starting with 来源', () => {

@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { inspectMarkdown } from '../core/annotations.mjs';
-import { validateModel, buildIndex } from '../core/engine.js';
+import { validateModel, buildIndex, linkedWorkProgress } from '../core/engine.js';
 import { queryFind, queryGet, queryAround } from '../core/query.mjs';
 import { MODEL_PATH } from '../core/vault.mjs';
 import { json } from '../sync/git.mjs';
@@ -33,7 +33,7 @@ const TOOLS = [
   },
   {
     name: 'infohub_get',
-    description: '按对象 ID 或库内 Markdown 路径获取允许范围内的 InfoHub 对象元数据和正文（需求已去掉“来源”节）。',
+    description: '按对象 ID 或库内 Markdown 路径获取允许范围内的 InfoHub 对象元数据和正文（需求已去掉“来源”节）。需求对象（find、around 返回的同样）附 linked_work_progress：为这条需求服务的工作（含已归档）按进度的计数，如 {"实施中": 1, "已交付": 2}；没有关联工作时为 {}，不代表未开工。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -184,12 +184,16 @@ async function loadScopedVault(workspaceRoot, scope) {
     && object.path !== model.rulesPath
     && (object.type === 'project' ? object.id === scope.projectId : object.frontmatter.project_id === scope.projectId);
 
+  const workProgress = linkedWorkProgress(index);
   const objects = new Map();
   const byPath = new Map();
   for (const [id, object] of index.objects) {
     if (!inScope(object)) continue;
-    objects.set(id, object);
-    byPath.set(object.path, object);
+    const scoped = object.type === 'requirement'
+      ? { ...object, linked_work_progress: workProgress.get(id) ?? {} }
+      : object;
+    objects.set(id, scoped);
+    byPath.set(object.path, scoped);
   }
   const edges = index.edges.filter(edge => objects.has(edge.source) && objects.has(edge.target));
   const issues = index.issues.filter(issue => byPath.has(issue.path));

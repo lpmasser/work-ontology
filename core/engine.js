@@ -186,6 +186,19 @@ export function isUnfinishedWork(object) {
   return object.type === 'work_item' && !['已交付', '已取消'].includes(object.frontmatter.progress);
 }
 
+// 每条需求 → 为它服务（serves）的工作按 progress 的计数，含已归档工作；没有关联工作的需求不在结果中。
+export function linkedWorkProgress(index) {
+  const byRequirement = new Map();
+  for (const edge of index.edges) {
+    if (edge.relation !== 'serves') continue;
+    const counts = byRequirement.get(edge.target) ?? {};
+    const { progress } = index.objects.get(edge.source);
+    counts[progress] = (counts[progress] ?? 0) + 1;
+    byRequirement.set(edge.target, counts);
+  }
+  return byRequirement;
+}
+
 const DECISION_STATUSES = new Set(['待决策', '待澄清']);
 
 export function needsUserDecision(object) {

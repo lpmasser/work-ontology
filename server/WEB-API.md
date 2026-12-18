@@ -343,6 +343,7 @@ files 事件覆盖 HTTP 写入、外部文件变更以及同一后台同步的 G
   - `infohub_get`：参数 `target`（对象 ID 或相对路径），返回 `{ version, object, body, issues }`。
   - `infohub_around`：参数 `targets`、`relation`、`direction`、`include_archived`，返回 `{ version, from, groups, issues }`。
 - **范围与脱敏**：由服务端按令牌绑定的 `scope`（`projectId` 与允许的 `types`）强制执行；始终排除 `ontology/` 与本库规则文件；`requirement` 正文及全文检索均去掉标题以“来源”开头的各节（含其下子节），其余类型正文原样；范围外对象一律按不存在处理，不返回批注，也不泄露范围外文件的 `issues`。
+- **需求的关联工作状态**：返回的每个需求对象（`find` 的 `objects`、`get` 的 `object`、`around` 的 `from` 与 `groups`）附 `linked_work_progress`，即通过 `requirement_ids`（关系 `serves`）指向它的工作（含已归档）按 `progress` 的计数，如 `{"实施中": 1, "已交付": 2}`；没有关联工作时为 `{}`。工作本身仍不开放：不返回其 ID、标题、正文、路径、插件字段或批注；该字段不在 `frontmatter` 中，`where`/`where_not`/`has` 不能按它或工作的任何字段筛选需求。
 - **内容来源**：从 `workspaceRoot` 下各已登记用户副本中选取最近一次 `lastFetch` 且含 `refs/infohub/remote/main` 的副本，直接按 Git 提交对象读取已发布的 `main`，不读任何用户工作区未提交内容。
 
 ## 服务配置与运行
